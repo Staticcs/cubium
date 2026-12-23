@@ -274,7 +274,7 @@ const NEED = __WALLET__ && !!SERVER; if (NEED) listen(); $('#onl').hidden = !SER
 $('#mode').textContent = NEED ? (store.get('skyclaim.wallet') ? `Wallet ${store.get('skyclaim.wallet')!.slice(0, 4)}…${store.get('skyclaim.wallet')!.slice(-4)}. Everyone shares one world.` : 'Your wallet is your account. Signing in is free and moves no funds.') : SERVER ? 'Online, everyone shares one world. Solo is saved in this browser.' : 'Solo play, saved in this browser.';
 function enter(isSolo: boolean, extra: any = {}) {
   const name = nameI.value.trim().slice(0, 16) || 'Player' + Math.floor(Math.random() * 900 + 100); store.set('skyclaim.name', name); startAudio(); S.solo = isSolo; const buttons = document.querySelectorAll<HTMLButtonElement>('#start button.big,#onl button'); buttons.forEach(b => { b.disabled = true; }); if (!isSolo) $('#mode').textContent = 'Joining the online world…'; else engage();
-  const first = (m: any) => { on(m); if (m.t === 'init' && !started) begin(); };
+  const first = (m: any) => { on(m); if (m.t === 'init' && joining) store.set('skyclaim.wallet', joining); if (m.t === 'init' && !started) begin(); };
   net = isSolo ? solo(name, skin, first) : online(SERVER, { name, skin, ...extra }, first, why => { release(); close(); started = false; net = null; $('#hud').hidden = true; $('#title').hidden = false; buttons.forEach(b => { b.disabled = false; }); $('#mode').textContent = why; });
 }
 function begin() {
@@ -284,11 +284,12 @@ function begin() {
 $('#seemap').onclick = async () => { const d = SERVER ? await peekOnline(SERVER).catch(() => null) : peekSolo(); if (SERVER && !d) toast('Could not load the live map.', true); if (d) { S.world = new World(d.open); shareWorld(); S.plots = new Map(d.plots.map((l: any) => [l.id, l])); } openLand(); };
 $('#start').onsubmit = e => { e.preventDefault(); if (play.disabled) return; if (NEED) walletPlay(); else enter(!SERVER); }; $('#playsolo').onclick = () => enter(true); $('#hint').onclick = () => { canvas.focus(); engage(); };
 // where a wallet is required, the wallet is the account: connect, sign one free message, play
+let joining = ''; // remembered only once the server has let this wallet in
 async function walletPlay() {
   const say = (m: string) => { $('#mode').textContent = m; }, w = await choose(touch, store.get('skyclaim.walletName')); if (!w) return; play.disabled = true; say(`Check ${w.name} to connect…`);
   try {
     const last = store.get('skyclaim.wallet'), address = await (last ? w.connect(true).catch(() => w.connect()) : w.connect()); let proof: any; if (last !== address || !store.get('skyclaim.token')) { say(`Sign the free message in ${w.name}. It moves no funds.`); proof = await signIn(w, address, SERVER); }
-    store.set('skyclaim.walletName', w.name); store.set('skyclaim.wallet', address); w.onChange(a => { if (a !== address && net) { net.close(); store.del('skyclaim.wallet'); location.reload(); } }); play.disabled = false; enter(false, proof ? { proof } : {});
+    store.set('skyclaim.walletName', w.name); w.onChange(a => { if (a && a !== address && net) { net.close(); store.del('skyclaim.wallet'); location.reload(); } }); play.disabled = false; joining = address; enter(false, proof ? { proof } : {});
   } catch (e: any) { play.disabled = false; say(/reject|denied|cancel|declin/i.test(e?.message || '') ? 'You cancelled in your wallet. Press the button to try again.' : e?.message || 'The wallet did not connect.'); }
 }
 (async () => {

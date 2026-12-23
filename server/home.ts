@@ -12,10 +12,10 @@ class WorldFile implements Store {
   async load() { const r = await this.f.read(this.k); if (r) { this.data = JSON.parse(gunzipSync(r.data).toString()); this.tag = r.tag; } return structuredClone(this.data); }
   async save(up: Record<string, any>, del: string[]) { const d = { ...this.data, ...up }; for (const k of del) delete d[k]; try { this.tag = await this.f.write(this.k, gzipSync(JSON.stringify(d)), this.tag); this.data = d; } catch (e) { if (e instanceof Conflict) this.lost(); throw e; } }
 }
-type Opt = { files: Files; build: string; prefix: string; world?: any; leaseMs?: number; beatMs?: number; later?: (p: Promise<unknown>) => void; log?: (...a: any[]) => void };
+type Opt = { files: Files; build: string; prefix: string; world?: any; leaseMs?: number; beatMs?: number; settleMs?: number; later?: (p: Promise<unknown>) => void; log?: (...a: any[]) => void };
 export class WorldHome {
-  o: Opt; id = newToken().slice(0, 10); srv: Awaited<ReturnType<typeof startServer>> | null = null; tag: string | null = null; until = 0; beat: any = null; opening: Promise<boolean> | null = null; closing: Promise<void> | null = null; LEASE: number; BEAT: number;
-  constructor(o: Opt) { this.o = o; this.LEASE = o.leaseMs || 20_000; this.BEAT = o.beatMs || 5000; }
+  o: Opt; id = newToken().slice(0, 10); srv: Awaited<ReturnType<typeof startServer>> | null = null; tag: string | null = null; until = 0; beat: any = null; opening: Promise<boolean> | null = null; closing: Promise<void> | null = null; LEASE: number; BEAT: number; since = 0; gave = 0;
+  constructor(o: Opt) { this.o = o; this.LEASE = o.leaseMs || 20_000; this.BEAT = o.beatMs || 2500; }
   key(n: string) { return this.o.prefix + n; }
   put(l: Lease, tag: string | null) { return this.o.files.write(this.key('lease.json'), Buffer.from(JSON.stringify(l)), tag); }
   mine(): Lease { return { id: this.id, build: this.o.build, until: Date.now() + this.LEASE }; }
@@ -27,20 +27,21 @@ export class WorldHome {
       const r = await this.o.files.read(this.key('lease.json')), l: Lease | null = r ? JSON.parse(r.data.toString()) : null;
       try {
         if (!l || l.id === this.id || l.until < Date.now()) { const m = this.mine(); this.tag = await this.put(m, r?.tag ?? null); this.until = m.until; break; }
-        if (l.build === this.o.build) return false; // another copy of this same version has it; the player's next try can land there
-        if (l.want !== this.o.build) await this.put({ ...l, want: this.o.build }, r!.tag); // ask the old version to hand over
+        // The host sends new players here, so the world has to come here too. A copy that just gave the world away does not ask for it back
+        if (l.build === this.o.build && Date.now() - this.gave < 60_000) return false;
+        const me = l.build === this.o.build ? this.id : this.o.build; if (l.want !== me) await this.put({ ...l, want: me }, r!.tag);
       } catch (e) { if (!(e instanceof Conflict)) throw e; }
       if (Date.now() > end) return false; await new Promise(f => setTimeout(f, 400 + Math.random() * 300));
     }
     const file = new WorldFile(this.o.files, this.key('world.json.gz'), () => this.drop('someone else saved the world'));
-    this.srv = await startServer({ store: file, port: 0, headless: true, saveMs: 5000, ...this.o.world }); this.o.log?.('world opened', this.id);
+    this.since = Date.now(); this.srv = await startServer({ store: file, port: 0, headless: true, saveMs: 5000, ...this.o.world }); this.o.log?.('world opened', this.id);
     this.beat = setInterval(() => void this.renew(), this.BEAT); return true;
   }
   busy = false;
   async renew() {
     if (this.busy || !this.srv) return; this.busy = true; try { const m = this.mine(); this.tag = await this.put(m, this.tag); this.until = m.until; }
     catch (e) {
-      if (e instanceof Conflict) { const r = await this.o.files.read(this.key('lease.json')).catch(() => null), l: Lease | null = r ? JSON.parse(r.data.toString()) : null; if (l?.id === this.id && l.want) { this.tag = r!.tag; await this.close('handing over to a new version'); } else if (l?.id === this.id) this.tag = r!.tag; else if (l) this.drop('another server took over'); }
+      if (e instanceof Conflict) { const r = await this.o.files.read(this.key('lease.json')).catch(() => null), l: Lease | null = r ? JSON.parse(r.data.toString()) : null; if (l?.id === this.id && l.want) { this.tag = r!.tag; if (Date.now() - this.since > (this.o.settleMs ?? 12_000)) { this.gave = Date.now(); await this.close('handing over to ' + l.want); } } else if (l?.id === this.id) this.tag = r!.tag; else if (l) this.drop('another server took over'); }
       else { this.o.log?.('lease renewal failed', (e as Error).message); if (Date.now() > this.until - 2000) this.drop('could not keep the lease'); }
     } finally { this.busy = false; }
   }
