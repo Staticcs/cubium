@@ -152,8 +152,8 @@ export class World {
       } else if (is.kind === 'land') {
         const u = x - (is.x - 91), v = z - (is.z - 91);
         if (u >= 0 && v >= 0 && u < SPAN && v < SPAN && (u % 18 < 2 || v % 18 < 2)) put(x, sy, z, ID.path, true);
-        const dk = dockOf(is); if (Math.hypot(x - dk.x, z - dk.z) < 6) put(x, sy, z, ID.planks, true);
-      } else { const dk = dockOf(is); if (Math.hypot(x - dk.x, z - dk.z) < 7) put(x, sy, z, ID.planks, true); }
+        const dk = dockOf(is); if (Math.hypot(x - dk.x, z - dk.z) < 6) put(x, sy, z, ID.path, true);
+      } else { const dk = dockOf(is); if (Math.hypot(x - dk.x, z - dk.z) < 7) put(x, sy, z, ID.path, true); }
       if (freeBed(x, z)) put(x, sy, z, ID.pbed, true);
     }
     // features on a jittered grid, so neighbours agree across chunk edges

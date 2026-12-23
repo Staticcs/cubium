@@ -5,14 +5,15 @@ import { BLOCKS, BY, ID, SOLID, itemName } from '../../shared/blocks.ts';
 import { CFG, CROPS, TOOLS, type Cfg } from '../../shared/config.ts';
 import type { Plot, Bed, Listing } from '../../shared/game.ts';
 import { blockTexture } from './textures.ts';
-import { meshChunk, meshFar, blockMaterial } from './mesher.ts';
+import { meshChunk, meshFar, blockMaterial, groundMaterial, wind } from './mesher.ts';
 import { solo, online, peekSolo, peekOnline, store, type Net } from './net.ts';
 import { Actor, loadModels, prop, SKINS } from './actors.ts';
 import { Sky } from './sky.ts';
 import { startAudio, sfx, toggleMute, setNight } from './audio.ts';
-import { setHeldMaterial } from './held.ts';
+import { setItemMaterials, photograph } from './items.ts';
+import { Landmarks } from './landmarks.ts';
 import { openLand, landBlock } from './map.ts';
-import { $, el, setIcons, initUI, show, close, panelOpen, refresh, hud, toast, chat } from './ui.ts';
+import { $, el, initUI, bagKey, gained, startBar, show, close, panelOpen, refresh, hud, toast, chat } from './ui.ts';
 declare const __SINGLE__: boolean;
 
 const touch = matchMedia('(pointer:coarse)').matches; if (touch) document.body.classList.add('touch');
@@ -28,36 +29,37 @@ let VIEW = touch ? 4 : 6; // chunks drawn in full detail
 let net: Net | null = null, offset = 0;
 export const S = {
   you: null as any, cfg: CFG as Cfg, world: new World(), plots: new Map<number, Plot & { active: boolean }>(), beds: new Map<string, Bed>(), market: new Map<number, Listing>(), eco: {} as any, claimMode: 'gold', solo: true, touch, fee: undefined as number | undefined,
-  pos: { x: .5, y: 32, z: 11.5, ry: Math.PI }, slot: 0, hot: ['tool', 'wheat_seed', 'bed', 'planks', 'cobble', '', '', '', ''] as string[], did: {} as Record<string, boolean>,
+  pos: { x: .5, y: 32, z: 11.5, ry: Math.PI }, slot: 0, hot: ['tool', 'wheat_seed', 'bed', 'planks', '', '', '', '', ''] as string[], did: {} as Record<string, boolean>,
   now: () => Date.now() + offset, send: (m: any) => net?.send(m), myPlots: () => [...S.plots.values()].filter(l => l.owner === S.you?.id),
-  mark(k: string) { if (!S.did[k]) { S.did[k] = true; store.set('skyclaim.did', JSON.stringify(S.did)); hud(); } }, saveHot() { store.set('skyclaim.hot', JSON.stringify(S.hot)); }, onSlot() { /* set below */ }, onPanel(o: boolean) { keys.clear(); acting = false; if (!o) canvas.focus(); },
+  mark(k: string) { if (!S.did[k]) { S.did[k] = true; store.set('skyclaim.did', JSON.stringify(S.did)); hud(); } }, saveHot() { store.set('skyclaim.hot', JSON.stringify(S.hot)); }, onSlot() { /* the hand updates itself */ }, onPanel(o: boolean) { keys.clear(); acting = false; if (o) relock = locked || relock; else { canvas.focus(); if (relock) { relock = false; try { const p: any = canvas.requestPointerLock(); p?.catch?.(() => { /* click the game to look around again */ }); } catch { /* same */ } } } },
   guide(p: number) { goal = p; toast('Follow the arrow to your plot.'); }, reset() { net?.reset?.(); store.del('skyclaim.did'); store.del('skyclaim.hot'); location.reload(); },
   async buyLand(p: number) { const w = await wallet(); if (w) w.buy(p, S).catch((e: any) => toast(e?.message || 'The purchase was cancelled.', true)); },
 };
 export type State = typeof S;
 async function wallet() { if (__SINGLE__) return null; return import('./wallet.ts'); }
-let goal: number | null = null;
+let goal: number | null = null, relock = false;
 
 // ---------- world rendering
-const { tex, icons } = blockTexture(); setIcons(icons);
-const mSolid = blockMaterial(tex), mClear = blockMaterial(tex, true); setHeldMaterial(mSolid);
-type Ch = { cx: number; cz: number; a?: THREE.Mesh; b?: THREE.Mesh }; const near = new Map<number, Ch>(); const dirty = new Set<number>(); let far: THREE.Mesh | null = null;
+const tex = blockTexture();
+const mSolid = blockMaterial(tex), mClear = blockMaterial(tex, true); const mGround = groundMaterial(); setItemMaterials(mSolid, mGround);
+type Ch = { cx: number; cz: number; m: THREE.Mesh[] }; const near = new Map<number, Ch>(); const dirty = new Set<number>(); let far: THREE.Mesh | null = null;
 const farU = { c: { value: new THREE.Vector2() }, r: { value: 0 } }; const farMat = new THREE.MeshLambertMaterial({ vertexColors: true });
-farMat.onBeforeCompile = s => { s.uniforms.uC = farU.c; s.uniforms.uR = farU.r; s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vW;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvW=position-normal*.5;'); s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vW;uniform vec2 uC;uniform float uR;').replace('#include <map_fragment>', 'vec2 q=abs(floor(vW.xz/16.)-uC); if(max(q.x,q.y)<=uR) discard;'); };
+farMat.onBeforeCompile = s => { s.uniforms.uC = farU.c; s.uniforms.uR = farU.r; s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vW;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvW=position-normal*.3;'); s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vW;uniform vec2 uC;uniform float uR;').replace('#include <map_fragment>', 'vec2 q=abs(floor(vW.xz/16.)-uC); if(max(q.x,q.y)<=uR) discard;'); };
 function buildFar() { const g = meshFar(S.world); if (far) { far.geometry.dispose(); far.geometry = g; } else { far = new THREE.Mesh(g, farMat); far.frustumCulled = false; scene.add(far); } }
-function remesh(k: number) { const c = near.get(k); if (!c) return; for (const m of [c.a, c.b]) if (m) { scene.remove(m); m.geometry.dispose(); } const g = meshChunk(S.world, c.cx, c.cz); c.a = c.b = undefined; if (g.solid) { c.a = new THREE.Mesh(g.solid, mSolid); c.a.castShadow = c.a.receiveShadow = true; scene.add(c.a); } if (g.clear) { c.b = new THREE.Mesh(g.clear, mClear); c.b.receiveShadow = true; c.b.renderOrder = 2; scene.add(c.b); } }
+function remesh(k: number) { const c = near.get(k); if (!c) return; for (const m of c.m) { scene.remove(m); m.geometry.dispose(); } c.m = []; const g = meshChunk(S.world, c.cx, c.cz); for (const [geo, mat] of [[g.ground, mGround], [g.built, mSolid], [g.clear, mClear]] as const) { if (!geo) continue; const m = new THREE.Mesh(geo, mat); m.receiveShadow = true; if (mat === mClear) m.renderOrder = 2; else m.castShadow = true; scene.add(m); c.m.push(m); } }
 function stream(budget: number) {
   const px = Math.floor(S.pos.x) >> 4, pz = Math.floor(S.pos.z) >> 4; const end = performance.now() + budget;
   for (const k of dirty) { dirty.delete(k); remesh(k); }
-  for (const [k, c] of near) if (Math.max(Math.abs(c.cx - px), Math.abs(c.cz - pz)) > VIEW + 1) { for (const m of [c.a, c.b]) if (m) { scene.remove(m); m.geometry.dispose(); } near.delete(k); }
-  let full = VIEW; outer: for (let r = 0; r <= VIEW; r++) for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) { if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue; const cx = px + dx, cz = pz + dz, k = World.key(cx, cz); if (near.has(k)) continue; if (performance.now() > end) { full = r - 1; break outer; } near.set(k, { cx, cz }); remesh(k); }
+  for (const [k, c] of near) if (Math.max(Math.abs(c.cx - px), Math.abs(c.cz - pz)) > VIEW + 1) { for (const m of c.m) { scene.remove(m); m.geometry.dispose(); } near.delete(k); }
+  let full = VIEW; outer: for (let r = 0; r <= VIEW; r++) for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) { if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue; const cx = px + dx, cz = pz + dz, k = World.key(cx, cz); if (near.has(k)) continue; if (performance.now() > end) { full = r - 1; break outer; } near.set(k, { cx, cz, m: [] }); remesh(k); }
   farU.c.value.set(px, pz); farU.r.value = full; return full >= VIEW;
 }
-function blockChanged(x: number, z: number) { for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) { const k = World.key((x + i) >> 4, (z + j) >> 4); if (near.has(k)) dirty.add(k); } }
+function blockChanged(x: number, z: number) { for (let i = -2; i <= 2; i += 2) for (let j = -2; j <= 2; j += 2) { const k = World.key((x + i) >> 4, (z + j) >> 4); if (near.has(k)) dirty.add(k); } }
 
 // ---------- crops
-const cropGeo = (() => { const mk = (parts: [number, number, number, number, number, number][]) => { const g: THREE.BufferGeometry[] = parts.map(([w, h, d, x, y, z]) => new THREE.BoxGeometry(w, h, d).translate(x, y, z)); const p: number[] = [], n: number[] = [], ix: number[] = []; for (const a of g) { const b = p.length / 3; p.push(...a.attributes.position.array as any); n.push(...a.attributes.normal.array as any); ix.push(...Array.from(a.index!.array).map(i => i + b)); } const o = new THREE.BufferGeometry(); o.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); o.setAttribute('normal', new THREE.Float32BufferAttribute(n, 3)); o.setIndex(ix); return o; }; const at = [[-.25, -.22], [.24, -.26], [-.2, .25], [.26, .22]];
-  return { stalk: mk(at.flatMap(([x, z]) => [[.09, .62, .09, x, .31, z], [.26, .07, .07, x, .3, z], [.07, .07, .26, x, .18, z]] as any)), wheat: mk(at.map(([x, z]) => [.19, .4, .19, x, .74, z] as any)), fruit: mk(at.flatMap(([x, z]) => [[.27, .25, .27, x, .56, z], [.08, .1, .08, x, .74, z]] as any)) }; })();
+const cropGeo = (() => { const mk = (parts: THREE.BufferGeometry[]) => { const p: number[] = [], n: number[] = [], ix: number[] = []; for (const g of parts) { const b = p.length / 3; p.push(...g.attributes.position.array as any); n.push(...g.attributes.normal.array as any); ix.push(...(g.index ? Array.from(g.index.array) : Array.from({ length: g.attributes.position.count }, (_, i) => i)).map(i => i + b)); } const o = new THREE.BufferGeometry(); o.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); o.setAttribute('normal', new THREE.Float32BufferAttribute(n, 3)); o.setIndex(ix); return o; }; const at = [[-.24, -.2], [.23, -.25], [-.2, .24], [.25, .21]];
+  const blob = (x: number, y: number, z: number, a: number, b: number, r = 0, seg = 8) => new THREE.SphereGeometry(1, seg, 6).scale(a, b, a * (r ? .35 : 1)).rotateZ(r * .8).rotateY(r * 2.1).translate(x, y, z);
+  return { stalk: mk(at.flatMap(([x, z], i) => [new THREE.CylinderGeometry(.022, .035, .62, 6).translate(x, .31, z), blob(x + .09, .3, z, .13, .035, .7 + i), blob(x - .08, .18, z + .03, .12, .035, 2.6 + i)])), wheat: mk(at.flatMap(([x, z]) => [0, 1, 2, 3].map(i => blob(x + (i % 2 ? .035 : -.035), .6 + i * .11, z, .062, .09)))), fruit: mk(at.map(([x, z]) => blob(x, .56, z, .15, .15, 0, 12))) }; })();
 const CAP = 1500; const im = (g: THREE.BufferGeometry, em = 0) => { const m = new THREE.InstancedMesh(g, new THREE.MeshLambertMaterial({ emissive: em }), CAP); m.castShadow = true; m.count = 0; m.frustumCulled = false; m.setColorAt(0, new THREE.Color()); scene.add(m); return m; };
 const iS = im(cropGeo.stalk), iW = im(cropGeo.wheat), iF = im(cropGeo.fruit), iD = im(new THREE.OctahedronGeometry(.13), 0x2a6fc0), iR = im(new THREE.OctahedronGeometry(.12), 0xffb300); iD.castShadow = iR.castShadow = false; let bedList: { x: number; y: number; z: number; b: Bed }[] = [];
 const rebed = () => { bedList = [...S.beds].filter(e => e[1].crop).map(([k, b]) => { const [x, y, z] = k.split(',').map(Number); return { x, y, z, b }; }); };
@@ -86,16 +88,16 @@ function drawLabels() { const n = performance.now(); for (const l of labs) { con
 const floatText = (t: string, x: number, y: number, z: number) => { const b = performance.now(), v = new THREE.Vector3(); label(t, 'f', () => v.set(x, y + (performance.now() - b) / 700, z), 40, b + 1100); };
 
 // ---------- particles
-const PN = 260, puff = new THREE.InstancedMesh(new THREE.BoxGeometry(.13, .13, .13), new THREE.MeshLambertMaterial(), PN); puff.frustumCulled = false; puff.setColorAt(0, cc); scene.add(puff); const ps = Array.from({ length: PN }, () => ({ x: 0, y: -99, z: 0, vx: 0, vy: 0, vz: 0, t: 0 })); let pi = 0;
+const PN = 260, puff = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(.085, 1), new THREE.MeshLambertMaterial(), PN); puff.frustumCulled = false; puff.setColorAt(0, cc); scene.add(puff); const ps = Array.from({ length: PN }, () => ({ x: 0, y: -99, z: 0, vx: 0, vy: 0, vz: 0, t: 0 })); let pi = 0;
 function burst(x: number, y: number, z: number, col: number, n = 14, sp = 3) { for (let i = 0; i < n; i++) { const p = ps[pi]; p.x = x + (Math.random() - .5) * .7; p.y = y + (Math.random() - .5) * .7; p.z = z + (Math.random() - .5) * .7; p.vx = (Math.random() - .5) * sp; p.vy = Math.random() * sp; p.vz = (Math.random() - .5) * sp; p.t = .5 + Math.random() * .4; puff.setColorAt(pi, cc.setHex(col)); pi = (pi + 1) % PN; } puff.instanceColor!.needsUpdate = true; }
 function drawPuffs(dt: number) { for (let i = 0; i < PN; i++) { const p = ps[i]; if (p.t > 0) { p.t -= dt; p.vy -= 12 * dt; p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt; } const s = Math.max(0, Math.min(1, p.t * 3)); m4.makeScale(s, s, s).setPosition(p.x, p.y, p.z); puff.setMatrixAt(i, m4); } puff.instanceMatrix.needsUpdate = true; }
 
 // ---------- messages from the game
-const others = new Map<string, Actor>(), mobs = new Map<number, Actor & { t?: number }>(); let me: Actor, sky: Sky, skin = 0;
+const others = new Map<string, Actor>(), mobs = new Map<number, Actor & { t?: number }>(); let me: Actor, sky: Sky, marks: Landmarks, skin = 0;
 function on(m: any) {
   switch (m.t) {
     case 'init': { S.you = m.you; S.cfg = m.cfg; S.claimMode = m.claimMode; offset = m.now - Date.now(); S.world = new World(m.open); for (const [k, e] of m.edits) { const mm = new Map<number, number>(); for (let i = 0; i < e.length; i += 2) mm.set(e[i], e[i + 1]); S.world.edits.set(k, mm); } S.plots = new Map(m.plots.map((p: any) => [p.id, p])); S.beds = new Map(m.beds); S.market = new Map(m.market.map((l: any) => [l.id, l])); S.eco = m.eco; for (const o of others.values()) o.dispose(); others.clear(); for (const k of near.keys()) dirty.add(k); if (started) { buildFar(); [...flags.keys()].forEach(flag); S.plots.forEach((_, k) => flag(k)); borders(true); } rebed(); refresh(); break; }
-    case 'you': S.you = m.you; refresh(); break; case 'hp': S.you.hp = m.hp; hud(); break;
+    case 'you': gained(m.you.inv); S.you = m.you; refresh(); break; case 'hp': S.you.hp = m.hp; hud(); break;
     case 'ouch': S.you.hp = m.hp; sfx('ouch'); me.flash = .2; $('#hurt').style.opacity = '.8'; setTimeout(() => $('#hurt').style.opacity = '0', 120); hud(); break;
     case 'tp': S.pos.x = m.x; S.pos.y = m.y; S.pos.z = m.z; vel.set(0, 0, 0); break;
     case 'b': { const was = S.world.get(m.x, m.y, m.z); if (was !== m.b) { if (m.b === 0 && !(mineAt && mineAt.x === m.x && mineAt.y === m.y && mineAt.z === m.z)) { /* someone else broke it */ } S.world.set(m.x, m.y, m.z, m.b); blockChanged(m.x, m.z); landBlock(m.x, m.z); } break; }
@@ -119,7 +121,7 @@ const typing = () => document.activeElement instanceof HTMLInputElement || docum
 addEventListener('keydown', e => {
   if (!started) return; if (typing()) { if (e.key === 'Escape') (document.activeElement as HTMLElement).blur(); if (e.key === 'Enter' && document.activeElement === $('#say')) { const i = $('#say') as HTMLInputElement; if (i.value.trim()) S.send({ t: 'chat', m: i.value }); i.value = ''; i.blur(); } return; }
   if (e.ctrlKey || e.metaKey || e.altKey) return; const k = e.code; if (e.key === 'Escape') { close(); return; } if (e.repeat) { if (k === 'Space') e.preventDefault(); return; }
-  const P: Record<string, string> = { KeyB: 'bag', KeyM: 'map', KeyK: 'market', KeyO: 'orders', KeyH: 'help' }; if (P[k]) return show(P[k]); if (panelOpen()) return; if (k === 'Enter') { e.preventDefault(); document.exitPointerLock?.(); $('#say').focus(); return; }
+  const P: Record<string, string> = { KeyB: 'bag', KeyM: 'map', KeyK: 'market', KeyO: 'orders', KeyH: 'help' }; if (panelOpen() === 'bag' && bagKey(e.key)) return; if (k === 'Tab' || k === 'KeyI') { e.preventDefault(); return show('bag'); } if (P[k]) return show(P[k]); if (panelOpen()) return; if (k === 'Enter') { e.preventDefault(); document.exitPointerLock?.(); $('#say').focus(); return; }
   if (/^Digit[1-9]$/.test(k)) { S.slot = +k[5] - 1; hud(); } if (k === 'KeyE') useHeld = true, use(); if (k === 'KeyZ') { dist = zooms[(zooms.indexOf(dist) + 1) % 3]; } if (k === 'KeyN') toast(toggleMute() ? 'Sound off' : 'Sound on'); if (k === 'Space' || k.startsWith('Arrow')) e.preventDefault(); keys.add(k);
 });
 addEventListener('keyup', e => { keys.delete(e.code); if (e.code === 'KeyE') useHeld = false; }); addEventListener('blur', () => { keys.clear(); acting = false; useHeld = false; });
@@ -142,7 +144,7 @@ function ray(max: number): Hit | null {
   let x = Math.floor(ro.x), y = Math.floor(ro.y), z = Math.floor(ro.z); const sx = Math.sign(rd.x) || 1, sy = Math.sign(rd.y) || 1, sz = Math.sign(rd.z) || 1, ix = Math.abs(1 / rd.x), iy = Math.abs(1 / rd.y), iz = Math.abs(1 / rd.z); let tx = (sx > 0 ? x + 1 - ro.x : ro.x - x) * ix, ty = (sy > 0 ? y + 1 - ro.y : ro.y - y) * iy, tz = (sz > 0 ? z + 1 - ro.z : ro.z - z) * iz, n = [0, 0, 0], t = 0;
   while (t < max) { const b = S.world.get(x, y, z); if (b && b !== ID.water && b !== ID.barrier && Math.hypot(x + .5 - S.pos.x, y + .5 - S.pos.y - 1, z + .5 - S.pos.z) <= S.cfg.reach - .3) return { x, y, z, b, nx: n[0], ny: n[1], nz: n[2] }; if (tx < ty && tx < tz) { x += sx; t = tx; tx += ix; n = [-sx, 0, 0]; } else if (ty < tz) { y += sy; t = ty; ty += iy; n = [0, -sy, 0]; } else { z += sz; t = tz; tz += iz; n = [0, 0, -sz]; } } return null;
 }
-const box = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(1.004, 1.004, 1.004)), new THREE.LineBasicMaterial({ color: 0x22304d })); box.visible = false; scene.add(box);
+const box = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(1.05, 1.05, 1.05)), new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: .85 })); box.visible = false; scene.add(box);
 const PROMPT = $('#prompt'), PROG = $('#prog'); const E = touch ? 'Use' : 'E';
 function pick() {
   const mx = touch || locked || noLockCenter() ? 0 : mouse.x / innerWidth * 2 - 1, my = touch || locked || noLockCenter() ? 0 : 1 - mouse.y / innerHeight * 2; rd.set(mx, my, .5).unproject(cam).sub(cam.position).normalize(); ro.copy(cam.position).addScaledVector(rd, Math.max(0, cd - .5)); aim = ray(S.cfg.reach + 2); aimMob = null; let bd = 99;
@@ -186,9 +188,9 @@ function move(dt: number) {
   fallT = grounded ? 0 : fallT + dt; const a = fallT > .12 ? 'Jump_Idle' : s > .8 ? 'Running_A' : 'Idle'; me.play(a, a === 'Running_A' ? s / 6.2 : 1); if (grounded && s > 1 && (stepT -= dt * s) < 0) { stepT = 2.3; sfx('step'); }
   const n = performance.now(); if (n - sentAt > 90) { sentAt = n; S.send({ t: 'move', x: p.x, y: p.y, z: p.z, ry: p.ry, a }); }
 }
-const soloT = 1200_000 * .27; let rise = 0; const camT = new THREE.Vector3(); let cd = 6.5;
+const soloT = 1200_000 * .27; let rise = 0, foot = 0; const camT = new THREE.Vector3(); let cd = 6.5;
 function camera(dt: number) {
-  rise *= Math.exp(-dt * 11); const p = S.pos; me.set(p.x, p.y - rise, p.z, p.ry); me.root.visible = cd > 1.3; const shoulder = touch ? .3 : .75; camT.set(p.x + Math.cos(yaw) * shoulder, p.y - rise + 1.85, p.z - Math.sin(yaw) * shoulder); const cp = Math.cos(pitch); rd.set(Math.sin(yaw) * cp, Math.sin(pitch), Math.cos(yaw) * cp); let d = dist; for (let t = .3; t <= dist; t += .15) { const x = camT.x + rd.x * t, y = camT.y + rd.y * t, z = camT.z + rd.z * t; const b = S.world.get(Math.floor(x), Math.floor(y), Math.floor(z)); if (SOLID[b] && b !== ID.fence && b !== ID.glass) { d = t - .3; break; } } cd += (d - cd) * (d < cd ? 1 : 1 - Math.exp(-dt * 6)); cam.position.copy(camT).addScaledVector(rd, Math.max(.2, cd)); cam.lookAt(camT); cam.updateMatrixWorld();
+  rise *= Math.exp(-dt * 11); const p = S.pos; let want = 0; if (grounded) { for (const [a, b] of [[-.45, 0], [.45, 0], [0, -.45], [0, .45]]) want += Math.max(-1, Math.min(1, S.world.groundAt(p.x + a, p.z + b, p.y + 1.2) - p.y)) / 4; } foot += (want * .8 - foot) * (1 - Math.exp(-dt * 16)); me.set(p.x, p.y - rise + foot, p.z, p.ry); me.root.visible = cd > 1.3; const shoulder = touch ? .3 : .75; camT.set(p.x + Math.cos(yaw) * shoulder, p.y - rise + 1.85, p.z - Math.sin(yaw) * shoulder); const cp = Math.cos(pitch); rd.set(Math.sin(yaw) * cp, Math.sin(pitch), Math.cos(yaw) * cp); let d = dist; for (let t = .3; t <= dist; t += .15) { const x = camT.x + rd.x * t, y = camT.y + rd.y * t, z = camT.z + rd.z * t; const b = S.world.get(Math.floor(x), Math.floor(y), Math.floor(z)); if (SOLID[b] && b !== ID.fence && b !== ID.glass) { d = t - .3; break; } } cd += (d - cd) * (d < cd ? 1 : 1 - Math.exp(-dt * 6)); cam.position.copy(camT).addScaledVector(rd, Math.max(.2, cd)); cam.lookAt(camT); cam.updateMatrixWorld();
 }
 // ---------- main loop
 let last = performance.now(), started = false, ft = 16, slow = 0, tick = 0; const arrow = new THREE.Mesh(new THREE.ConeGeometry(.28, .8, 4), new THREE.MeshLambertMaterial({ color: 0xff7a2f, emissive: 0x7a2f10 })); arrow.visible = false; scene.add(arrow);
@@ -197,6 +199,7 @@ function frame(t: number) {
   ft += (raw * 1000 - ft) * .05; if (started && ft > 30 && document.visibilityState === 'visible') { if ((slow += dt) > 3) { slow = 0; if (dpr > 1) { dpr = Math.max(1, dpr - .35); size(); } else if (VIEW > 3) VIEW--; } } else slow = 0; // eases off on slower devices
 }
 function step(dt: number, t: number) {
+  wind.value = t / 1000; marks.update(t / 1000, sky.night);
   if (!started) { const a = t / 26000; cam.position.set(Math.sin(a) * 52, 50 + Math.sin(a * 2) * 4, Math.cos(a) * 52); cam.lookAt(0, 33, 0); if (innerWidth > 760) cam.setViewOffset(innerWidth, innerHeight, -innerWidth * .15, 0, innerWidth, innerHeight); sky.update(1200_000 * .3, dt, cam.position); drawPuffs(dt); drawLabels(); stream(6); return; }
   if (!panelOpen()) { move(dt); } else { const kx = vel.x, kz = vel.z; vel.x = vel.z = 0; keys.clear(); move(dt); void kx; void kz; } camera(dt); if (!panelOpen()) { pick(); mining(dt); if (useHeld) use(); } else box.visible = false; stream(5); borders(); holding(); me.update(dt, false); for (const o of others.values()) o.update(dt); for (const o of mobs.values()) o.update(dt); drawCrops(t / 1000); drawPuffs(dt); v3.set(S.pos.x, S.pos.y, S.pos.z); sky.update(S.solo ? soloT + performance.now() : S.now(), dt, v3); setNight(sky.night); drawLabels();
   arrow.visible = goal !== null; if (goal !== null) { const r = plotRect(goal); const isl = ISLANDS[plotIsland(goal)], cur = islandAt(Math.floor(S.pos.x), Math.floor(S.pos.z))?.is; let gx = r.x + 8, gz = r.z + 8; if (cur?.id !== isl.id) { const d = dockOf(isl); gx = d.x; gz = d.z; } const dx = gx - S.pos.x, dz = gz - S.pos.z; if (cur?.id === isl.id && Math.hypot(dx, dz) < 6) { goal = null; borders(true); toast('You are here.'); } arrow.position.set(S.pos.x, S.pos.y + 2.9, S.pos.z); arrow.rotation.set(Math.PI / 2, 0, 0); arrow.quaternion.setFromUnitVectors(v3.set(0, 1, 0), s3.set(dx, 0, dz).normalize()); }
@@ -215,13 +218,13 @@ function enter(isSolo: boolean, extra: any = {}) {
 }
 function begin() {
   try { S.did = JSON.parse(store.get('skyclaim.did') || '{}'); const h = JSON.parse(store.get('skyclaim.hot') || 'null'); if (h?.length === 9) S.hot = h; } catch { /* defaults */ }
-  sentHold = '?'; me?.dispose(); me = new Actor(skin); scene.add(me.root); cam.clearViewOffset(); buildFar(); S.plots.forEach((_, k) => flag(k)); for (const k of near.keys()) dirty.add(k); stream(400); started = true; borders(true); $('#title').hidden = true; $('#hud').hidden = false; hud(); canvas.focus(); yaw = 0; pitch = .32;
+  sentHold = '?'; me?.dispose(); me = new Actor(skin); scene.add(me.root); cam.clearViewOffset(); buildFar(); S.plots.forEach((_, k) => flag(k)); for (const k of near.keys()) dirty.add(k); stream(400); started = true; borders(true); $('#title').hidden = true; $('#hud').hidden = false; startBar(); hud(); canvas.focus(); yaw = 0; pitch = .32;
 }
 $('#seemap').onclick = async () => { const d = SERVER ? await peekOnline(SERVER).catch(() => null) : peekSolo(); if (SERVER && !d) toast('Could not load the live map.', true); if (d) { S.world = new World(d.open); S.plots = new Map(d.plots.map((l: any) => [l.id, l])); } openLand(); };
 $('#start').onsubmit = e => { e.preventDefault(); enter(true); }; $('#playonline').onclick = () => enter(false);
 $('#wallet').onclick = async () => { try { const w = await wallet(); const proof = await w!.login(SERVER); enter(false, { proof }); } catch (e: any) { $('#mode').textContent = e?.message || 'Wallet sign-in was cancelled.'; } };
 (async () => {
-  let n = 0; await loadModels(() => { play.textContent = `Loading the world… ${Math.round(++n / 7 * 90)}%`; }); sky = new Sky(scene, touch ? 1024 : 2048); buildFar();
+  let n = 0; await loadModels(() => { play.textContent = `Loading the world… ${Math.round(++n / 7 * 90)}%`; }); sky = new Sky(scene, touch ? 1024 : 2048); photograph(R3); marks = new Landmarks(scene, () => S.world.open); buildFar();
   for (const b of BUILDINGS) { const o = prop(b.m, b.s); o.position.set(b.x, GROUND, b.z); o.rotation.y = b.r; scene.add(o); if (b.label) { const v = new THREE.Vector3(b.x, GROUND + b.h + 3.2, b.z); label(b.label, 't', () => v, 70); } }
   for (const [m, x, z, s, r] of [['barrel', 5.5, -15.5, 6, 0], ['barrel', 4.4, -16.2, 6, 1], ['crate_A_big', -4.5, -15.5, 6, .4], ['sack', -4, -14, 7, 0], ['wheelbarrow', 19.5, 24, 5, .7], ['weaponrack', 15.8, -15.4, 6, -.5], ['resource_lumber', -31, 3, 6, .3], ['tent', -27, -22, 9, .9], ['flag_red', 2.6, -13.2, 12, 0], ['flag_red', -2.6, -13.2, 12, 0]] as const) { const o = prop(m, s); o.position.set(x, GROUND, z); o.rotation.y = r; scene.add(o); }
   for (const i of ISLANDS) if (i.id) { const d = dockOf(i); const v = new THREE.Vector3(i.x, 58, i.z); label(i.name, 't', () => { if (!started || Math.hypot(S.pos.x - i.x, S.pos.z - i.z) < 125) return v.setY(-500); const t = i.name + (S.world.open.has(i.id) ? '' : ' (locked)'); return v.setY(58); void t; }, 420); for (const s of [-1, 1]) { const f = prop('flag_blue', 14); const h = i.side[0] === 'x'; f.position.set(d.x + (h ? 0 : s * 4), GROUND, d.z + (h ? s * 4 : 0)); scene.add(f); } }

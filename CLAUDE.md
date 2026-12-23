@@ -7,3 +7,6 @@
 - Art must be CC0 and listed in CREDITS.md. Block textures and sounds are generated in code.
 - Never ask for or store a private key. Never enable mainnet without an outside review.
 - Run `npx tsc --noEmit` and `npm test` before finishing.
+- The world is a block grid in the rules but is drawn smooth. `client/src/mesher.ts` rounds it: natural blocks (the `NAT` list) melt into one surface, built pieces get joined soft edges. Never let drawing change collision or rules.
+- `client/src/items.ts` makes one 3D model per item, used both in the hand and for its bag icon. A new item needs a model there.
+- The item bar's buttons are created once and repainted. Do not rebuild them on every update, or taps get lost.

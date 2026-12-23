@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import knight from '../models/knight.glb?url'; import barbarian from '../models/barbarian.glb?url'; import mage from '../models/mage.glb?url'; import rogue from '../models/rogue.glb?url'; import minion from '../models/minion.glb?url'; import warrior from '../models/warrior.glb?url'; import props from '../models/props.glb?url';
-import { heldMesh } from './held.ts';
+import { heldMesh } from './items.ts';
 export const SKINS = ['Knight', 'Barbarian', 'Mage', 'Rogue'];
 const HIDE = /Offhand|Shield|2H_|Mug|Spellbook|Crossbow|Throwable/;
 type M = { scene: THREE.Object3D; anims: THREE.AnimationClip[] }; const chars: M[] = []; const P: Record<string, THREE.Object3D> = {};
@@ -11,7 +11,7 @@ const flat = (o: THREE.Object3D) => o.traverse((m: any) => { if (m.isMesh) { con
 export async function loadModels(step: () => void) { const urls = [knight, barbarian, mage, rogue, minion, warrior]; await Promise.all([...urls.map(async (u, i) => { const m = await get(u); flat(m.scene); chars[i] = m; step(); }), get(props).then(m => { flat(m.scene); for (const c of [...m.scene.children]) P[c.name.replace('P_', '')] = c; step(); })]); }
 export const prop = (n: string, s: number) => { const o = new THREE.Group(), c = P[n].clone(); o.add(c); o.scale.setScalar(s); return o; };
 export class Actor {
-  root = new THREE.Group(); mix: THREE.AnimationMixer; cur = ''; acts: Record<string, THREE.AnimationAction> = {}; tx = 0; ty = 0; tz = 0; tr = 0; label?: HTMLElement; flash = 0; hp = 0; busy = 0; mats: THREE.MeshLambertMaterial[] = []; hand?: THREE.Object3D; weapon: THREE.Object3D[] = []; heldKey = 'weapon'; heldM: THREE.Mesh | null = null; pop = 1;
+  root = new THREE.Group(); mix: THREE.AnimationMixer; cur = ''; acts: Record<string, THREE.AnimationAction> = {}; tx = 0; ty = 0; tz = 0; tr = 0; label?: HTMLElement; flash = 0; hp = 0; busy = 0; mats: THREE.MeshLambertMaterial[] = []; hand?: THREE.Object3D; weapon: THREE.Object3D[] = []; heldKey = 'weapon'; heldM: THREE.Object3D | null = null; pop = 1;
   constructor(kind: number, scale = .78) { const m = chars[kind], o = clone(m.scene); o.traverse((x: any) => { if (x.isMesh) { x.material = x.material.clone(); this.mats.push(x.material); x.frustumCulled = false; } }); o.scale.multiplyScalar(scale); this.root.add(o); this.hand = o.getObjectByName('handslotr') || o.getObjectByName('handslot.r'); if (this.hand) this.weapon = this.hand.children.filter(c => c.visible); this.mix = new THREE.AnimationMixer(o); for (const a of m.anims) this.acts[a.name] = this.mix.clipAction(a); for (const n of ['1H_Melee_Attack_Chop', 'Interact', 'Hit_A', 'Death_A']) { const a = this.acts[n]; a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; } this.play('Idle'); }
   // k: 'weapon', 'tool', an item key, or '' for empty hands
   hold(k: string, tool = 0) { const key = k + tool; if (key === this.heldKey || !this.hand) return; this.heldKey = key; this.heldM?.removeFromParent(); this.heldM = null; for (const w of this.weapon) w.visible = k === 'weapon'; if (k !== 'weapon' && (this.heldM = heldMesh(k, tool))) { this.heldM.userData.s = this.heldM.scale.x; this.hand.add(this.heldM); this.pop = .25; } }
