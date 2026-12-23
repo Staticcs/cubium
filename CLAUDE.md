@@ -12,3 +12,6 @@
 - The item bar's buttons are created once and repainted. Do not rebuild them on every update, or taps get lost.
 - World geometry is built in `client/src/mesh.worker.ts`. Any change to the client's world must go through `blockChanged` or `shareWorld`, so the workers' copies stay in step.
 - Graphics levels live at the top of `client/src/main.ts`. Auto may move down when slow, but must be able to move back up.
+- Characters live in `shared/looks.ts` as one number (character + 100 x colour). Only add to the ends of its lists. Heads are drawn in `client/src/heads.ts`.
+- Looking around must work with no button held. `playing` in `client/src/main.ts` means the mouse steers; pointer lock is only a bonus, because some browsers and panes refuse it.
+- Online on Vercel, only the server holding the lease may run the world (`server/home.ts`). Every save must go through its version check. Never write the world file any other way.

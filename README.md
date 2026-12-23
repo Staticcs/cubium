@@ -17,9 +17,9 @@ npm run server                       # http://localhost:8787, world saved in dat
 - `npm run dev` starts the client with live reload (solo play).
 
 ## Put it online
-1. **Database:** run `server/schema.sql` in a Supabase project's SQL editor.
-2. **Server:** deploy this folder to Railway. It uses the `Dockerfile`, which serves the game and the multiplayer server together. Copy the settings from `.env.example`. Run exactly one instance: the world lives in that server's memory.
-3. Open the site and choose Play online.
+**Vercel (what cubium.vercel.app uses):** pushing to `main` builds the game and the multiplayer server together. `api/play.js` is the server, packed from `server/vercel.ts`. The world is saved in a private Blob store connected to the project (`BLOB_READ_WRITE_TOKEN` is set by Vercel). Vercel starts and stops servers by itself, so `server/home.ts` makes sure exactly one of them owns the world at a time. Preview builds use their own separate world.
+
+**Any always-on host (Railway and similar):** run `server/schema.sql` in a Supabase project, copy the settings from `.env.example` and deploy the `Dockerfile`. Run exactly one instance: the world lives in that server's memory.
 
 ## Token land (devnet only)
 Set `TOKEN_MINT`, `POOL_WALLET` and `OPS_WALLET` to a devnet mint and two public wallet addresses. The server never needs a private key. A buyer signs one transaction that burns 50% and sends 30% to the prize wallet and 20% to operations. The server grants the plot after the network finalizes it, even if the buyer closed the tab. The server refuses to start land sales on any network except devnet.
@@ -32,4 +32,4 @@ Set `TOKEN_MINT`, `POOL_WALLET` and `OPS_WALLET` to a devnet mint and two public
 - Keep Gold-for-token selling off until bots are under control. See the simulation.
 
 ## Not built yet
-Weekly contest payouts, free starter plots, plot resale between players, token cosmetics, Gold-for-token sales, bot detection beyond rate limits, admin and moderation tools.
+Weekly contest payouts, free starter plots, plot resale between players, token cosmetics, Gold-for-token sales, bot detection beyond rate limits, admin and moderation tools (chat and names only have an automatic word filter).

@@ -1,18 +1,19 @@
 // The whole rulebook. Runs on the server (online) or in the browser (solo). Clients only send requests.
 import { CFG, CROPS, RECIPES, TOOLS, type Cfg } from './config.ts';
 import { BLOCKS, BY, ID, isItem } from './blocks.ts';
+import { validSkin } from './looks.ts';
 import { World, ISLANDS, BUILDINGS, H, GROUND, NEAR_TOWN, PLOT_MIN_Y, PLOT_MAX_Y, plotAt, plotRect, plotIsland, tierOf, validPlot, dockOf, isDeep, surface, freeBed, islandAt } from './world.ts';
 
 export type Player = {
   id: string; name: string; skin: number; wallet?: string; created: number; seen: number;
   gold: number; inv: Record<string, number>; tool: number; dur: number; xp: number; hp: number;
-  energy: number; day: number; dp?: number; held?: string; x: number; y: number; z: number; ry: number; anim: string;
+  energy: number; day: number; dp?: number; held?: string; look?: number; x: number; y: number; z: number; ry: number; anim: string;
 };
 export type Plot = { id: number; owner: string; name: string; color: number; since: number; paid: number; friends: string[]; fee: number };
 export type Bed = { crop?: string; by?: string; water?: number; ready?: number; stock?: number; seed?: string };
 export type Listing = { id: number; seller: string; name: string; item: string; n: number; price: number };
 type Mob = { id: number; t: 0 | 1; x: number; y: number; z: number; ry: number; hp: number; cd: number; a: string; hx: number; hz: number; dead?: number };
-type Session = { lastBreak: number; lastHit: number; hurt: number; budget: number; up: number; moved: number; air: number; chat: number };
+type Session = { lastBreak: number; lastHit: number; hurt: number; budget: number; up: number; moved: number; air: number; chat: number; free?: number };
 export type Emit = (to: string | null, msg: any, near?: [number, number]) => void;
 const DAY = 86400_000;
 const int = (n: unknown, lo: number, hi: number): n is number => Number.isInteger(n) && (n as number) >= lo && (n as number) <= hi;
@@ -27,7 +28,7 @@ export class Game {
   plots = new Map<number, Plot>(); beds = new Map<string, Bed>(); market = new Map<number, Listing>();
   regrow = new Map<string, number>(); mobs = new Map<number, Mob>(); held = new Map<number, { by: string; until: number }>();
   eco: { start: number; day: number; pot: number; paid: number; sunk: number; minted: number; hist: number[]; roundAt: number; pts: Record<string, number>; log: { day: number; pot: number; paid: number; sunk: number }[] };
-  claimMode: 'gold' | 'token' = 'gold';
+  claimMode: 'gold' | 'token' = 'gold'; clean: (s: string) => string = s => s;
   nextId = 1; lastTick = 0;
   constructor(o: { cfg?: Partial<Cfg>; emit?: Emit; now?: () => number; claimMode?: 'gold' | 'token' } = {}) {
     this.cfg = { ...CFG, ...o.cfg }; this.now = o.now || Date.now; this.emit = o.emit || (() => {}); this.world = new World(); if (o.claimMode) this.claimMode = o.claimMode;
@@ -64,7 +65,7 @@ export class Game {
     return { t: 'init', you: this.view(p), open: [...this.world.open], edits: [...this.world.edits].filter(e => e[1].size).map(([k, e]) => [k, [...e].flat()]), plots: [...this.plots.values()].map(l => this.plotView(l)), beds: [...this.beds], market: [...this.market.values()].map(l => this.listView(l)), eco: this.ecoView(), now: this.now(), claimMode: this.claimMode, cfg: this.cfg };
   }
   view(p: Player) { const { x, y, z, ry, anim, seen, ...r } = p; return { ...r, level: levelOf(p.xp), pts: this.eco.pts[p.id] || 0 }; }
-  pub(p: Player) { return { id: p.id, name: p.name, skin: p.skin, level: levelOf(p.xp), x: +p.x.toFixed(2), y: +p.y.toFixed(2), z: +p.z.toFixed(2), ry: +p.ry.toFixed(2), a: p.anim, h: p.held === 'tool' || p.held === 'weapon' || !p.held || this.has(p, p.held) ? p.held ?? 'tool' : '', w: p.tool }; }
+  pub(p: Player) { return { id: p.id, name: p.name, skin: p.skin, level: levelOf(p.xp), x: +p.x.toFixed(2), y: +p.y.toFixed(2), z: +p.z.toFixed(2), ry: +p.ry.toFixed(2), a: p.anim, l: p.look || 0, h: p.held === 'tool' || p.held === 'weapon' || !p.held || this.has(p, p.held) ? p.held ?? 'tool' : '', w: p.tool }; }
   plotView(l: Plot) { return { ...l, active: l.paid > this.now() }; }
   listView(l: Listing) { return l; }
   ecoView() { const e = this.eco; return { pot: e.pot, paid: e.paid, roundAt: e.roundAt, pts: Object.values(e.pts).reduce((a, b) => a + b, 0), bonus: this.bonusCrop(), sunk: e.sunk, log: e.log.slice(-7) }; }
@@ -127,14 +128,14 @@ export class Game {
     const c = this.cfg; s.budget = Math.min(14, s.budget + dt * c.run * 1.25);
     const d = Math.hypot(m.x - p.x, m.z - p.z), up = m.y - p.y;
     const w = this.world; const back = () => { this.emit(p.id, { t: 'tp', x: p.x, y: p.y, z: p.z }); };
-    s.up = Math.min(2.5, s.up + dt * 9); if (d > s.budget || up > s.up || w.boxHits(m.x, m.y + 0.05, m.z, 0.25, 1.5)) return back();
+    s.up = Math.min(3.2, s.up + dt * 9); if (d > s.budget || up > s.up || w.boxHits(m.x, m.y + 0.05, m.z, 0.25, 1.5)) return back();
     // walls: check a few points along the way so nobody clips through thin builds
     const steps = Math.ceil(d / 0.4); for (let i = 1; i < steps; i++) { const k = i / steps; const x = p.x + (m.x - p.x) * k, z = p.z + (m.z - p.z) * k, y = Math.max(p.y, m.y); if (w.boxHits(x, y + 0.05, z, 0.1, 1.2) && w.boxHits(x, y + 1.05, z, 0.1, 1.2)) return back(); }
     s.budget -= d; if (up > 0) s.up -= up;
     const grounded = w.boxHits(m.x, m.y - 0.6, m.z, 0.285, 0.5);
     if (grounded) s.air = 0; else if (up > -0.02) { s.air += dt; if (s.air > 1.3) { s.air = 0; const g = w.groundAt(p.x, p.z, p.y); if (g) p.y = g; else return this.toDock(p, 0); return back(); } }
     if (m.y < 2) { this.toast(p, 'You fell off the edge.'); return this.toDock(p, islandAt(Math.floor(p.x), Math.floor(p.z))?.is.id ?? 0); }
-    p.x = m.x; p.y = m.y; p.z = m.z; p.ry = m.ry; if (['Idle', 'Running_A', 'Jump_Idle'].includes(m.a)) p.anim = m.a; p.seen = t;
+    p.x = m.x; p.y = m.y; p.z = m.z; p.ry = m.ry; if (['Idle', 'Running_A', 'Jump_Idle'].includes(m.a)) p.anim = m.a; if (fin(m.l)) p.look = Math.max(-1.2, Math.min(1.2, Math.round(m.l * 20) / 20)); p.seen = t;
   }
   c_hold(p: Player, m: any) { if (m.k === '' || m.k === 'tool' || m.k === 'weapon' || (isItem(m.k) && this.has(p, m.k))) p.held = m.k; }
   c_swing(p: Player) { this.emit(null, { t: 'swing', id: p.id }, [p.x, p.z]); }
@@ -254,8 +255,17 @@ export class Game {
   c_fee(p: Player, m: any) { const l = this.mine(p, m.plot); if (!l || !int(m.fee, 0, this.cfg.maxForgeFee)) return; l.fee = m.fee; this.emit(null, { t: 'plot', plot: this.plotView(l) }); }
   c_travel(p: Player, m: any) { if (!int(m.to, 0, 6) || !this.world.open.has(m.to)) return 'That island is not open yet.'; if (!ISLANDS.some(i => { const d = dockOf(i); return Math.hypot(p.x - d.x, p.z - d.z) < 14; }) && !this.inTown(p)) return 'Go to a dock to call the skyship.'; this.toDock(p, m.to); }
   c_home(p: Player, _m: any, s: Session) { if (this.now() - s.hurt < 8000) return 'You cannot leave during a fight.'; this.toDock(p, 0); }
-  c_chat(p: Player, m: any, s: Session) { if (typeof m.m !== 'string') return; const t = this.now(); if (t - s.chat < 1000) return 'Slow down a little.'; s.chat = t; const msg = m.m.replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e]/g, '').trim().slice(0, 160); if (msg) this.emit(null, { t: 'chat', n: p.name, id: p.id, m: msg }); }
-  c_skin(p: Player, m: any) { if (int(m.skin, 0, 3)) p.skin = m.skin; }
+  c_chat(p: Player, m: any, s: Session) { if (typeof m.m !== 'string') return; const t = this.now(); if (t - s.chat < 1000) return 'Slow down a little.'; s.chat = t; const msg = m.m.replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e]/g, '').trim().slice(0, 160); if (msg) this.emit(null, { t: 'chat', n: p.name, id: p.id, m: this.clean(msg) }); }
+  c_skin(p: Player, m: any) { if (validSkin(m.skin)) p.skin = m.skin; }
+  // Lifts a trapped player to the nearest open ground outside the hole or room they are in
+  c_unstuck(p: Player, _m: any, s: Session) {
+    const t = this.now(); if (t - (s.free || 0) < 4000) return 'Wait a moment before trying again.'; s.free = t; const w = this.world, X = Math.floor(p.x), Z = Math.floor(p.z), Y = Math.floor(p.y + .01);
+    const open = (x: number, y: number, z: number) => !w.boxHits(x + .5, y + .01, z + .5, .28, 1.6); const seen = new Set([`${X},${Z}`]), q: [number, number, number][] = [[X, Y, Z]];
+    while (q.length && seen.size < 80) { const [x, y, z] = q.shift()!; for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const nx = x + a, nz = z + b, k = nx + ',' + nz; if (seen.has(k)) continue; for (let d = 1; d >= -3; d--) if (w.solid(nx, y + d - 1, nz) && open(nx, y + d, nz)) { seen.add(k); q.push([nx, y + d, nz]); break; } } }
+    const trapped = seen.size < 80; let best: number[] | null = null, bd = 99;
+    for (let dx = -9; dx <= 9; dx++) for (let dz = -9; dz <= 9; dz++) { const x = X + dx, z = Z + dz; if ((!dx && !dz) || (trapped && seen.has(x + ',' + z)) || !islandAt(x, z)) continue; const y = w.groundAt(x + .5, z + .5, Math.min(H - 3, Y + 9)); const under = w.get(x, y - 1, z); if (y < 3 || under === ID.barrier || !open(x, y, z)) continue; const d = Math.hypot(dx, dz) + Math.abs(y - Y) * .6 + (['leaves', 'pink'].includes(BLOCKS[under].key) ? 6 : 0); if (d < bd) { bd = d; best = [x, y, z]; } }
+    if (!best) return this.toDock(p, 0); p.x = best[0] + .5; p.y = best[1]; p.z = best[2] + .5; s.budget = 12; s.air = 0; s.up = 2.5; this.emit(p.id, { t: 'tp', x: p.x, y: p.y, z: p.z }); this.toast(p, 'Moved you to open ground.');
+  }
   // ---------- monsters
   c_attack(p: Player, m: any, s: Session) {
     const o = this.mobs.get(m.id); const t = this.now(); if (!o || o.dead || t - s.lastHit < 380) return; if (Math.hypot(o.x - p.x, o.y - p.y, o.z - p.z) > 4.2) return; s.lastHit = t;

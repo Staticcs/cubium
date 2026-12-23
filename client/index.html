@@ -17,9 +17,9 @@
     <p id="tag">Farm floating islands, claim your land and build on it.</p>
     <label for="name">Name</label>
     <input id="name" maxlength="16" autocomplete="off" placeholder="Pick a name">
-    <div id="skins" role="radiogroup" aria-label="Character"></div>
+    <div id="skins" class="looks"></div>
     <button class="big" id="play" type="submit" disabled>Loading the world…</button>
-    <div id="onl" hidden><button type="button" id="playonline" class="alt">Play online</button><button type="button" id="wallet" class="alt">Sign in with wallet</button></div>
+    <div id="onl" hidden><button type="button" id="playsolo" class="alt" disabled>Play solo</button><button type="button" id="wallet" class="alt" disabled>Use a wallet</button></div>
     <button type="button" id="seemap" class="alt">See the land map</button>
     <p id="mode"></p>
   </form>
@@ -29,7 +29,7 @@
   <div id="tr"><div id="clock"></div><div id="place"></div></div>
   <nav id="menu"></nav>
   <div id="goal"></div>
-  <div id="cross"></div><div id="prompt"></div><div id="prog"><i></i></div>
+  <div id="cross"></div><button id="hint" hidden>Click to look around</button><div id="prompt"></div><div id="prog"><i></i></div>
   <div id="toasts" role="status"></div>
   <div id="chat"><div id="log"></div><input id="say" maxlength="160" placeholder="Press Enter to chat" autocomplete="off"></div>
   <div id="held"></div>
@@ -42,7 +42,7 @@
 <div id="land" hidden role="dialog" aria-modal="true" aria-label="World land map"></div>
 <script>
 { let ok = false; try { ok = !!document.createElement('canvas').getContext('webgl2'); } catch { /* blocked */ }
-  if (!ok) { document.getElementById('play').textContent = '3D graphics are off'; document.getElementById('seemap').hidden = true; document.getElementById('mode').textContent = 'This game needs WebGL 2. Turn on hardware or graphics acceleration in your browser settings, or try Chrome, Edge, Firefox or Safari.'; } }
+  if (!ok) { document.getElementById('play').textContent = '3D graphics are off'; document.getElementById('onl').hidden = true; document.getElementById('seemap').hidden = true; document.getElementById('mode').textContent = 'This game needs WebGL 2. Turn on hardware or graphics acceleration in your browser settings, or try Chrome, Edge, Firefox or Safari.'; } }
 </script>
 <script type="module" src="./src/main.ts"></script>
 </body>

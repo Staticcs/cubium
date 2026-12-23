@@ -21,6 +21,8 @@ async function char(src, name) {
 }
 await char(A + 'Knight.glb', 'knight'); await char(A + 'Barbarian.glb', 'barbarian');
 await char(A + 'Mage.glb', 'mage'); await char(A + 'Rogue_Hooded.glb', 'rogue');
+await char(A + 'Rogue.glb', 'scout');
+if (process.env.ONLY === 'scout') process.exit(0);
 await char(S + 'Skeleton_Minion.glb', 'minion'); await char(S + 'Skeleton_Warrior.glb', 'warrior');
 const props = ['buildings/blue/building_market_blue','buildings/red/building_tavern_red','buildings/blue/building_blacksmith_blue','buildings/yellow/building_windmill_yellow','buildings/red/building_home_A_red','buildings/blue/building_home_B_blue','buildings/green/building_well_green','buildings/yellow/building_church_yellow',
  'decoration/props/barrel','decoration/props/crate_A_big','decoration/props/sack','decoration/props/wheelbarrow','decoration/props/flag_blue','decoration/props/flag_red','decoration/props/tent','decoration/props/weaponrack','decoration/props/resource_lumber','decoration/nature/cloud_big','decoration/nature/cloud_small','decoration/nature/tree_single_A','decoration/nature/tree_single_B','decoration/nature/rock_single_A','decoration/nature/rock_single_C'];
