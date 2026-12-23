@@ -19,7 +19,7 @@
     <input id="name" maxlength="16" autocomplete="off" placeholder="Pick a name">
     <div id="skins" role="radiogroup" aria-label="Character"></div>
     <button class="big" id="play" type="submit" disabled>Loading the world…</button>
-    <div id="onl"><button type="button" id="playonline" class="alt">Play online</button><button type="button" id="wallet" class="alt">Sign in with wallet</button></div>
+    <div id="onl" hidden><button type="button" id="playonline" class="alt">Play online</button><button type="button" id="wallet" class="alt">Sign in with wallet</button></div>
     <button type="button" id="seemap" class="alt">See the land map</button>
     <p id="mode"></p>
   </form>
@@ -38,6 +38,10 @@
 <div id="panel" hidden role="dialog" aria-modal="true"><div class="box"><header><h2></h2><button class="x" aria-label="Close">×</button></header><div class="body"></div></div></div>
 <div id="hurt"></div>
 <div id="land" hidden role="dialog" aria-modal="true" aria-label="World land map"></div>
+<script>
+{ let ok = false; try { ok = !!document.createElement('canvas').getContext('webgl2'); } catch { /* blocked */ }
+  if (!ok) { document.getElementById('play').textContent = '3D graphics are off'; document.getElementById('seemap').hidden = true; document.getElementById('mode').textContent = 'This game needs WebGL 2. Turn on hardware or graphics acceleration in your browser settings, or try Chrome, Edge, Firefox or Safari.'; } }
+</script>
 <script type="module" src="./src/main.ts"></script>
 </body>
 </html>
