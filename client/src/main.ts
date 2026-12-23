@@ -1,23 +1,25 @@
 import './style.css';
 import * as THREE from 'three';
-import { World, ISLANDS, BUILDINGS, CS, H, GROUND, plotAt, plotRect, plotIsland, islandAt, dockOf, isDeep, tierOf } from '../../shared/world.ts';
+import { World, ISLANDS, BUILDINGS, PROPS, CS, H, GROUND, plotAt, plotRect, plotIsland, islandAt, dockOf, isDeep, tierOf } from '../../shared/world.ts';
 import { BLOCKS, BY, ID, SOLID, itemName } from '../../shared/blocks.ts';
-import { CFG, CROPS, TOOLS, type Cfg } from '../../shared/config.ts';
+import { CFG, TOKEN, CROPS, TOOLS, type Cfg } from '../../shared/config.ts';
 import type { Plot, Bed, Listing } from '../../shared/game.ts';
 import { blockTexture, detailTexture, layerOf } from './textures.ts';
 import MeshWorker from './mesh.worker.ts?worker&inline';
 import { meshChunk, meshFar, blockMaterial, groundMaterial, toGeometry, setLush, wind, type Geo } from './mesher.ts';
 import { solo, online, peekSolo, peekOnline, store, type Net } from './net.ts';
-import { Actor, loadModels, prop, turntable } from './actors.ts';
+import { Actor, loadModels, prop, turntable, portraits } from './actors.ts';
 import { validSkin } from '../../shared/looks.ts';
 import { looksPicker } from './looks.ts';
 import { Sky } from './sky.ts';
 import { startAudio, sfx, toggleMute, setNight } from './audio.ts';
 import { setItemMaterials, photograph } from './items.ts';
 import { Landmarks } from './landmarks.ts';
-import { openLand, landBlock } from './map.ts';
+import { openLand, landBlock, landShown } from './map.ts';
+import { Aerial, type Pieces } from './aerial.ts';
 import { $, el, initUI, bagKey, gained, startBar, show, close, panelOpen, refresh, hud, toast, chat } from './ui.ts';
-declare const __SINGLE__: boolean, __SERVER__: string;
+import { choose, signIn, listen } from './connect.ts';
+declare const __SINGLE__: boolean, __SERVER__: string, __WALLET__: boolean;
 
 const touch = matchMedia('(pointer:coarse)').matches; if (touch) document.body.classList.add('touch');
 const canvas = $('#view') as HTMLCanvasElement;
@@ -45,7 +47,7 @@ export const S = {
   now: () => Date.now() + offset, send: (m: any) => net?.send(m), myPlots: () => [...S.plots.values()].filter(l => l.owner === S.you?.id),
   mark(k: string) { if (!S.did[k]) { S.did[k] = true; store.set('skyclaim.did', JSON.stringify(S.did)); hud(); } }, saveHot() { store.set('skyclaim.hot', JSON.stringify(S.hot)); }, onSlot() { /* the hand updates itself */ }, onPanel(o: boolean) { acting = useHeld = false; if (o) resume = playing || resume; else { canvas.focus(); if (resume) { resume = false; engage(); } } },
   get skin() { return skin; }, setSkin(n: number) { skin = n; store.set('skyclaim.skin', String(n)); if (!started) return; const p = me.root.position.clone(); me.dispose(); me = new Actor(n); me.root.position.copy(p); scene.add(me.root); sentHold = '?'; S.send({ t: 'skin', skin: n }); },
-  get sens() { return sens; }, setSens(n: number) { sens = n; store.set('skyclaim.sens', String(n)); }, get follow() { return follow; }, setFollow(b: boolean) { follow = b; store.set('skyclaim.follow', b ? '1' : '0'); }, unstuck() { S.send({ t: 'unstuck' }); }, looks(b: HTMLElement) { looksPicker(b, R3, () => skin, n => S.setSkin(n)); },
+  get sens() { return sens; }, setSens(n: number) { sens = n; store.set('skyclaim.sens', String(n)); }, get follow() { return follow; }, setFollow(b: boolean) { follow = b; store.set('skyclaim.follow', b ? '1' : '0'); }, aerial: () => aerialView(), mapClosed() { size(); }, mates: () => [...others.values()].map(o => ({ x: o.root.position.x, z: o.root.position.z, skin: o.kind })), face: (n: number) => portraits(R3, [n])[0], unstuck() { S.send({ t: 'unstuck' }); }, looks(b: HTMLElement) { looksPicker(b, R3, () => skin, n => S.setSkin(n)); },
   guide(p: number) { goal = p; toast('Follow the arrow to your plot.'); }, reset() { net?.reset?.(); store.del('skyclaim.did'); store.del('skyclaim.hot'); location.reload(); },
   async buyLand(p: number) { const w = await wallet(); if (w) w.buy(p, S).catch((e: any) => toast(e?.message || 'The purchase was cancelled.', true)); },
 };
@@ -60,7 +62,11 @@ type Ch = { cx: number; cz: number; m: THREE.Mesh[]; v: number; sent: number; re
 const farU = { c: { value: new THREE.Vector2() }, r: { value: -1 } }; const farMat = groundMaterial(detail, farU);
 // Helpers build the scenery in the background; if they cannot run, the main thread does it
 type Hand = { w: Worker; busy: number }; const crew: Hand[] = []; const tell = (m: any) => { for (const h of crew) h.w.postMessage(m); };
-function hire() { try { const n = touch ? 2 : Math.max(2, Math.min(8, (navigator.hardwareConcurrency || 4) - 2)); for (let i = 0; i < n; i++) { const h: Hand = { w: new MeshWorker(), busy: 0 }; h.w.onmessage = ({ data: m }) => { h.busy--; if (m.t === 'far') { if (m.v === farV) putFar(m.g); } else { const c = near.get(m.k); if (c && c.v === m.v) show3d(c, m.g); else if (c) c.sent = -1; } pump(); }; h.w.onerror = e => { e.preventDefault?.(); const at = crew.indexOf(h); if (at >= 0) crew.splice(at, 1); for (const c of near.values()) if (!c.ready || c.sent !== c.v) c.sent = -1; if (!far && !crew.length) putFar(meshFar(S.world, 4)); }; crew.push(h); } } catch { crew.length = 0; } tell({ t: 'layers', l: layerOf }); tell({ t: 'lush', n: L().lush }); setLush(L().lush); }
+// map pictures borrow the same helpers; the game's own chunks come first
+const asks = new Map<string, (p: Pieces) => void>(), askQ: [string, number, number][] = []; let askN = 0;
+const askChunk = (cx: number, cz: number) => crew.length ? new Promise<Pieces>(ok => { const k = 'm' + ++askN; asks.set(k, ok); askQ.push([k, cx, cz]); feed(); }) : new Promise<Pieces>(ok => setTimeout(() => ok(meshChunk(S.world, cx, cz) as Pieces), 0));
+function feed() { while (askQ.length && crew.length) { const h = crew.reduce((a, b) => b.busy < a.busy ? b : a); if (h.busy >= 3) return; const [k, cx, cz] = askQ.shift()!; h.busy++; h.w.postMessage({ t: 'chunk', k, cx, cz, v: 0 }); } }
+function hire() { try { const n = touch ? 2 : Math.max(2, Math.min(8, (navigator.hardwareConcurrency || 4) - 2)); for (let i = 0; i < n; i++) { const h: Hand = { w: new MeshWorker(), busy: 0 }; h.w.onmessage = ({ data: m }) => { h.busy--; if (typeof m.k === 'string') { asks.get(m.k)?.(m.g); asks.delete(m.k); } else if (m.t === 'far') { if (m.v === farV) putFar(m.g); } else { const c = near.get(m.k); if (c && c.v === m.v) show3d(c, m.g); else if (c) c.sent = -1; } pump(); feed(); }; h.w.onerror = e => { e.preventDefault?.(); const at = crew.indexOf(h); if (at >= 0) crew.splice(at, 1); for (const c of near.values()) if (!c.ready || c.sent !== c.v) c.sent = -1; if (!far && !crew.length) putFar(meshFar(S.world, 4)); }; crew.push(h); } } catch { crew.length = 0; } tell({ t: 'layers', l: layerOf }); tell({ t: 'lush', n: L().lush }); setLush(L().lush); }
 const shareWorld = () => tell({ t: 'world', open: [...S.world.open], edits: [...S.world.edits].map(([k, e]) => [k, [...e]]) });
 function restale() { for (const c of near.values()) { c.v++; c.sent = -1; } } // keep showing the old shape until the new one is ready
 function putFar(g: Geo) { const q = toGeometry(g); if (far) { far.geometry.dispose(); far.geometry = q; } else { far = new THREE.Mesh(q, farMat); far.frustumCulled = false; scene.add(far); } }
@@ -79,8 +85,9 @@ function stream(budget: number) {
 }
 const readyTo = async (r: number) => { for (let i = 0; i < 400 && (full < r || !far); i++) { stream(12); await new Promise(f => setTimeout(f, 25)); } };
 let trip = 0; async function arrive(x: number, z: number) { const id = ++trip, f = $('#fly'), t = performance.now(); f.textContent = `Arriving at ${islandAt(Math.floor(x), Math.floor(z))?.is.name || 'the bridge'}`; f.classList.add('on'); await new Promise(r => setTimeout(r, 60)); while (id === trip && performance.now() - t < 4000 && (performance.now() - t < 450 || full < Math.min(4, L().view))) await new Promise(r => setTimeout(r, 40)); if (id === trip) f.classList.remove('on'); }
-function blockChanged(x: number, y: number, z: number) { tell({ t: 'set', x, y, z, b: S.world.get(x, y, z) }); for (let i = -2; i <= 2; i += 2) for (let j = -2; j <= 2; j += 2) { const k = World.key((x + i) >> 4, (z + j) >> 4); if (near.has(k)) dirty.add(k); } }
+function blockChanged(x: number, y: number, z: number) { aerial?.touch(x, z); tell({ t: 'set', x, y, z, b: S.world.get(x, y, z) }); for (let i = -2; i <= 2; i += 2) for (let j = -2; j <= 2; j += 2) { const k = World.key((x + i) >> 4, (z + j) >> 4); if (near.has(k)) dirty.add(k); } }
 
+let aerial: Aerial | null = null, aerialOf = '';
 // ---------- crops
 const cropGeo = (() => { const mk = (parts: THREE.BufferGeometry[]) => { const p: number[] = [], n: number[] = [], ix: number[] = []; for (const g of parts) { const b = p.length / 3; p.push(...g.attributes.position.array as any); n.push(...g.attributes.normal.array as any); ix.push(...(g.index ? Array.from(g.index.array) : Array.from({ length: g.attributes.position.count }, (_, i) => i)).map(i => i + b)); } const o = new THREE.BufferGeometry(); o.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); o.setAttribute('normal', new THREE.Float32BufferAttribute(n, 3)); o.setIndex(ix); return o; }; const at = [[-.24, -.2], [.23, -.25], [-.2, .24], [.25, .21]];
   const blob = (x: number, y: number, z: number, a: number, b: number, r = 0, seg = 8) => new THREE.SphereGeometry(1, seg, 6).scale(a, b, a * (r ? .35 : 1)).rotateZ(r * .8).rotateY(r * 2.1).translate(x, y, z);
@@ -125,10 +132,10 @@ function on(m: any) {
     case 'you': gained(m.you.inv); S.you = m.you; refresh(); break; case 'hp': S.you.hp = m.hp; hud(); break;
     case 'ouch': S.you.hp = m.hp; sfx('ouch'); me.flash = .2; $('#hurt').style.opacity = '.8'; setTimeout(() => $('#hurt').style.opacity = '0', 120); hud(); break;
     case 'tp': still = 0; if (started && Math.hypot(m.x - S.pos.x, m.z - S.pos.z) > 45) arrive(m.x, m.z); S.pos.x = m.x; S.pos.y = m.y; S.pos.z = m.z; vel.set(0, 0, 0); break;
-    case 'b': { const was = S.world.get(m.x, m.y, m.z); if (was !== m.b) { if (m.b === 0 && !(mineAt && mineAt.x === m.x && mineAt.y === m.y && mineAt.z === m.z)) { /* someone else broke it */ } S.world.set(m.x, m.y, m.z, m.b); blockChanged(m.x, m.y, m.z); landBlock(m.x, m.z); } break; }
+    case 'b': { const was = S.world.get(m.x, m.y, m.z); if (was !== m.b) { if (m.b === 0 && !(mineAt && mineAt.x === m.x && mineAt.y === m.y && mineAt.z === m.z)) { /* someone else broke it */ } S.world.set(m.x, m.y, m.z, m.b); blockChanged(m.x, m.y, m.z); landBlock(); } break; }
     case 'bed': if (m.bed) S.beds.set(m.k, m.bed); else S.beds.delete(m.k); rebed(); break;
     case 'plot': if (m.plot.owner) { S.plots.set(m.plot.id, m.plot); if (m.plot.id === goal) goal = null; } else S.plots.delete(m.plot.id); flag(m.plot.id); borders(true); refresh(); break;
-    case 'open': S.world.openIsland(m.id); tell({ t: 'open', id: m.id }); buildFar(); restale(); toast(ISLANDS[m.id].name + ' island is now open!'); refresh(); break;
+    case 'open': aerial?.reset(); S.world.openIsland(m.id); tell({ t: 'open', id: m.id }); buildFar(); restale(); toast(ISLANDS[m.id].name + ' island is now open!'); refresh(); break;
     case 'list': S.market.set(m.l.id, m.l); refresh(); break; case 'unlist': S.market.delete(m.id); refresh(); break; case 'eco': S.eco = m.eco; if (panelOpen() === 'orders') refresh(); break;
     case 'toast': toast(m.m, m.bad); break; case 'chat': chat(m.n, m.m); break; case 'sfx': sfx(m.s); break;
     case 'got': floatText(`+${m.n} ${itemName(m.k)}`, m.x + .5, m.y + 1.6, m.z + .5); if (CROPS[m.k]) { sfx('harvest'); burst(m.x + .5, m.y + 1.4, m.z + .5, CROPS[m.k].color, 16); S.mark('harvest'); } break;
@@ -237,7 +244,7 @@ function camera(dt: number) {
 // ---------- main loop
 let last = performance.now(), started = false, ft = 16, slow = 0, quick = 0, since = 0, tick = 0; const arrow = new THREE.Mesh(new THREE.ConeGeometry(.28, .8, 4), new THREE.MeshLambertMaterial({ color: 0xff7a2f, emissive: 0x7a2f10 })); arrow.visible = false; scene.add(arrow);
 function frame(t: number) {
-  requestAnimationFrame(frame); const raw = (t - last) / 1000; const dt = Math.min(.05, Math.max(.001, raw)); last = t; if (!sky) return; step(dt, t); R3.render(scene, cam); if (!started) doll?.draw(R3, $('#start').getBoundingClientRect());
+  requestAnimationFrame(frame); const raw = (t - last) / 1000; const dt = Math.min(.05, Math.max(.001, raw)); last = t; if (!sky) return; step(dt, t); if (landShown()) return; R3.render(scene, cam); if (!started) doll?.draw(R3, $('#start').getBoundingClientRect());
   if (raw > .2 || !started || gfx !== 'auto' || document.visibilityState !== 'visible' || t - since < 5000) { slow = quick = 0; return; } // a paused or loading game says nothing about speed
   ft += (raw * 1000 - ft) * .05; if (ft > 25) { quick = 0; if ((slow += raw) > 3 && level > 0) { ceiling = level - 1; setLevel(ceiling); since = t; ft = 16; } } else { slow = 0; if (ft < 13 && level < ceiling) { if ((quick += raw) > 6) { setLevel(level + 1); since = t; quick = 0; } } else quick = 0; }
 }
@@ -248,11 +255,23 @@ function step(dt: number, t: number) {
   arrow.visible = goal !== null; if (goal !== null) { const r = plotRect(goal); const isl = ISLANDS[plotIsland(goal)], cur = islandAt(Math.floor(S.pos.x), Math.floor(S.pos.z))?.is; let gx = r.x + 8, gz = r.z + 8; if (cur?.id !== isl.id) { const d = dockOf(isl); gx = d.x; gz = d.z; } const dx = gx - S.pos.x, dz = gz - S.pos.z; if (cur?.id === isl.id && Math.hypot(dx, dz) < 6) { goal = null; borders(true); toast('You are here.'); } arrow.position.set(S.pos.x, S.pos.y + 2.9, S.pos.z); arrow.rotation.set(Math.PI / 2, 0, 0); arrow.quaternion.setFromUnitVectors(v3.set(0, 1, 0), s3.set(dx, 0, dz).normalize()); }
   if (++tick % 15 === 0) { const h = Math.floor(sky.t * 24), m = Math.floor(sky.t * 24 * 60) % 60; $('#clock').textContent = `${h}:${String(m).padStart(2, '0')}${S.solo ? '' : `, ${crowd} online`}`; const pl = plotAt(S.pos.x, S.pos.z), l = pl === null ? null : S.plots.get(pl), is = islandAt(Math.floor(S.pos.x), Math.floor(S.pos.z))?.is; $('#place').textContent = pl !== null ? (l ? (l.owner === S.you.id ? 'Your land' : l.name + '’s land') : `Open ${S.cfg.tiers[tierOf(pl)].name} plot`) : is ? (is.kind === 'wilds' && isDeep(S.pos.x, S.pos.z) ? 'Deep Wilds' : is.name) : 'Skybridge'; if (panelOpen() === 'orders' && tick % 60 === 0) refresh(); }
 }
+// buildings and small things that are not blocks
+function furnish(sc: THREE.Scene) {
+  for (const b of BUILDINGS) { const o = prop(b.m, b.s); o.position.set(b.x, GROUND, b.z); o.rotation.y = b.r; sc.add(o); }
+  for (const [m, x, z, s, r] of PROPS) { const o = prop(m, s); o.position.set(x, GROUND, z); o.rotation.y = r; sc.add(o); }
+}
+// the land map's pictures. Made the first time the map opens
+function aerialView() {
+  if (!aerial) { aerial = new Aerial({ R: R3, ground: mGround, built: mSolid, clear: mClear, chunk: askChunk, small: touch, far: () => far, farAll: () => { const r = farU.r.value; farU.r.value = -1; return () => { farU.r.value = r; }; } }); furnish(aerial.sc); new Landmarks(aerial.sc, () => S.world.open, true).update(3, 0); for (const m of ['cloud_big', 'cloud_small']) { const o = prop(m, 16); o.traverse((x: any) => { if (x.isMesh) { x.material = new THREE.MeshLambertMaterial({ color: 0xffffff, emissive: 0x9fd6f5, emissiveIntensity: .35 }); x.castShadow = x.receiveShadow = false; } }); aerial.cloud.push(aerial.sprite(o, 12)); } }
+  const now = [...S.world.open].join() + '/' + S.world.edits.size + '/' + [...S.world.edits.values()].reduce((n, e) => n + e.size, 0); if (S.world !== aerialFor) { if (aerialOf && aerialOf !== now) aerial.reset(); aerialFor = S.world; } aerialOf = now; return aerial;
+}
+let aerialFor: World | null = null;
 // ---------- boot
 initUI(S);
 const nameI = $('#name') as HTMLInputElement, play = $('#play') as HTMLButtonElement; nameI.value = store.get('skyclaim.name') || ''; skin = +(store.get('skyclaim.skin') || 0) || 0; if (!validSkin(skin)) skin = 0; let doll: ReturnType<typeof turntable> | null = null;
 const SERVER: string = (() => { const at = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}`, q = new URLSearchParams(location.search).get('server'); return __SINGLE__ ? '' : q && location.hostname === 'localhost' ? q : __SERVER__ === 'same' ? at : __SERVER__.startsWith('/') ? at + __SERVER__ : __SERVER__; })();
-$('#onl').hidden = !SERVER; $('#mode').textContent = SERVER ? 'Online, everyone shares one world. Solo is saved in this browser.' : 'Solo play, saved in this browser.';
+const NEED = __WALLET__ && !!SERVER; if (NEED) listen(); $('#onl').hidden = !SERVER || NEED; $('#ca b').textContent = TOKEN.symbol; $('#ca code').textContent = TOKEN.address.slice(0, 6) + '…' + TOKEN.address.slice(-6); ($('#ca a') as HTMLAnchorElement).href = 'https://pump.fun/coin/' + TOKEN.address; $('#ca button').onclick = async () => { const b = $('#ca button'); try { await navigator.clipboard.writeText(TOKEN.address); b.textContent = 'Copied'; } catch { $('#ca code').textContent = TOKEN.address; b.textContent = 'Select it'; } setTimeout(() => { b.textContent = 'Copy'; }, 1600); };
+$('#mode').textContent = NEED ? (store.get('skyclaim.wallet') ? `Wallet ${store.get('skyclaim.wallet')!.slice(0, 4)}…${store.get('skyclaim.wallet')!.slice(-4)}. Everyone shares one world.` : 'Your wallet is your account. Signing in is free and moves no funds.') : SERVER ? 'Online, everyone shares one world. Solo is saved in this browser.' : 'Solo play, saved in this browser.';
 function enter(isSolo: boolean, extra: any = {}) {
   const name = nameI.value.trim().slice(0, 16) || 'Player' + Math.floor(Math.random() * 900 + 100); store.set('skyclaim.name', name); startAudio(); S.solo = isSolo; const buttons = document.querySelectorAll<HTMLButtonElement>('#start button.big,#onl button'); buttons.forEach(b => { b.disabled = true; }); if (!isSolo) $('#mode').textContent = 'Joining the online world…'; else engage();
   const first = (m: any) => { on(m); if (m.t === 'init' && !started) begin(); };
@@ -262,14 +281,20 @@ function begin() {
   try { S.did = JSON.parse(store.get('skyclaim.did') || '{}'); const h = JSON.parse(store.get('skyclaim.hot') || 'null'); if (h?.length === 9) S.hot = h; } catch { /* defaults */ }
   sentHold = '?'; me?.dispose(); me = new Actor(skin); scene.add(me.root); cam.clearViewOffset(); buildFar(); S.plots.forEach((_, k) => flag(k)); stream(400); started = true; since = performance.now(); borders(true); $('#title').hidden = true; $('#hud').hidden = false; startBar(); hud(); canvas.focus(); yaw = 0; pitch = .32; engage();
 }
-$('#seemap').onclick = async () => { const d = SERVER ? await peekOnline(SERVER).catch(() => null) : peekSolo(); if (SERVER && !d) toast('Could not load the live map.', true); if (d) { S.world = new World(d.open); S.plots = new Map(d.plots.map((l: any) => [l.id, l])); } openLand(); };
-$('#start').onsubmit = e => { e.preventDefault(); if (!play.disabled) enter(!SERVER); }; $('#playsolo').onclick = () => enter(true); $('#hint').onclick = () => { canvas.focus(); engage(); };
-$('#wallet').onclick = async () => { try { const w = await wallet(); const proof = await w!.login(SERVER); enter(false, { proof }); } catch (e: any) { $('#mode').textContent = e?.message || 'Wallet sign-in was cancelled.'; } };
+$('#seemap').onclick = async () => { const d = SERVER ? await peekOnline(SERVER).catch(() => null) : peekSolo(); if (SERVER && !d) toast('Could not load the live map.', true); if (d) { S.world = new World(d.open); shareWorld(); S.plots = new Map(d.plots.map((l: any) => [l.id, l])); } openLand(); };
+$('#start').onsubmit = e => { e.preventDefault(); if (play.disabled) return; if (NEED) walletPlay(); else enter(!SERVER); }; $('#playsolo').onclick = () => enter(true); $('#hint').onclick = () => { canvas.focus(); engage(); };
+// where a wallet is required, the wallet is the account: connect, sign one free message, play
+async function walletPlay() {
+  const say = (m: string) => { $('#mode').textContent = m; }, w = await choose(touch, store.get('skyclaim.walletName')); if (!w) return; play.disabled = true; say(`Check ${w.name} to connect…`);
+  try {
+    const last = store.get('skyclaim.wallet'), address = await (last ? w.connect(true).catch(() => w.connect()) : w.connect()); let proof: any; if (last !== address || !store.get('skyclaim.token')) { say(`Sign the free message in ${w.name}. It moves no funds.`); proof = await signIn(w, address, SERVER); }
+    store.set('skyclaim.walletName', w.name); store.set('skyclaim.wallet', address); w.onChange(a => { if (a !== address && net) { net.close(); store.del('skyclaim.wallet'); location.reload(); } }); play.disabled = false; enter(false, proof ? { proof } : {});
+  } catch (e: any) { play.disabled = false; say(/reject|denied|cancel|declin/i.test(e?.message || '') ? 'You cancelled in your wallet. Press the button to try again.' : e?.message || 'The wallet did not connect.'); }
+}
 (async () => {
   let n = 0; await loadModels(() => { play.textContent = `Loading the world… ${Math.round(++n / 8 * 90)}%`; }); sky = new Sky(scene, L().shadow); sky.shadows(L().shadow, L().half); photograph(R3); doll = turntable(skin); looksPicker($('#skins'), R3, () => skin, n => { S.setSkin(n); doll!.show(n); }); marks = new Landmarks(scene, () => S.world.open, touch); hire(); shareWorld(); buildFar();
-  for (const b of BUILDINGS) { const o = prop(b.m, b.s); o.position.set(b.x, GROUND, b.z); o.rotation.y = b.r; scene.add(o); if (b.label) { const v = new THREE.Vector3(b.x, GROUND + b.h + 3.2, b.z); label(b.label, 't', () => v, 70); } }
-  for (const [m, x, z, s, r] of [['barrel', 5.5, -15.5, 6, 0], ['barrel', 4.4, -16.2, 6, 1], ['crate_A_big', -4.5, -15.5, 6, .4], ['sack', -4, -14, 7, 0], ['wheelbarrow', 19.5, 24, 5, .7], ['weaponrack', 15.8, -15.4, 6, -.5], ['resource_lumber', -31, 3, 6, .3], ['tent', -27, -22, 9, .9], ['flag_red', 2.6, -13.2, 12, 0], ['flag_red', -2.6, -13.2, 12, 0]] as const) { const o = prop(m, s); o.position.set(x, GROUND, z); o.rotation.y = r; scene.add(o); }
+  furnish(scene); for (const b of BUILDINGS) if (b.label) { const v = new THREE.Vector3(b.x, GROUND + b.h + 3.2, b.z); label(b.label, 't', () => v, 70); }
   for (const i of ISLANDS) if (i.id) { const d = dockOf(i); const v = new THREE.Vector3(i.x, 58, i.z); label(i.name, 't', () => { if (!started || Math.hypot(S.pos.x - i.x, S.pos.z - i.z) < 125) return v.setY(-500); const t = i.name + (S.world.open.has(i.id) ? '' : ' (locked)'); return v.setY(58); void t; }, 420); for (const s of [-1, 1]) { const f = prop('flag_blue', 14); const h = i.side[0] === 'x'; f.position.set(d.x + (h ? 0 : s * 4), GROUND, d.z + (h ? s * 4 : 0)); scene.add(f); } }
-  play.textContent = 'Drawing the islands…'; await readyTo(Math.min(5, L().view)); play.disabled = false; document.querySelectorAll<HTMLButtonElement>('#onl button').forEach(b => { b.disabled = false; }); play.textContent = SERVER ? 'Play online' : 'Play solo'; requestAnimationFrame(frame);
+  play.textContent = 'Drawing the islands…'; await readyTo(Math.min(5, L().view)); play.disabled = false; document.querySelectorAll<HTMLButtonElement>('#onl button').forEach(b => { b.disabled = false; }); play.textContent = NEED ? (store.get('skyclaim.wallet') ? 'Play' : 'Connect wallet to play') : SERVER ? 'Play online' : 'Play solo'; requestAnimationFrame(frame);
 })().catch(e => { play.textContent = 'Could not load'; $('#mode').textContent = 'This browser could not start the game: ' + (e?.message || e); });
 if (import.meta.env.DEV || __SINGLE__ || location.hostname === 'localhost') (window as any).__S = { S, step: (n: number, dt = 1 / 30) => { for (let i = 0; i < n; i++) step(dt, last += dt * 1000); R3.render(scene, cam); }, look: (y: number, p: number) => { yaw = y; pitch = p; }, keys, aim: () => aim, st: () => ({ yaw, pitch, locked, playing, acting, headYaw, grounded, noLock }), me: () => me, others, net: () => net, mobs, info: R3.info, on, move, level: (n: number) => setLevel(n), full: () => [full, crew.length, near.size, R3.getPixelRatio()], ready: readyTo };

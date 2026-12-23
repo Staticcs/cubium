@@ -26,7 +26,7 @@ export function online(url: string, hello: any, on: (m: any) => void, onClose: (
       case 'busy': told = true; if (hopper === ws) { hopper = null; if (cur) { setTimeout(() => cur && open(true), 4000); ws.close(); break; } } busy++; if (cur === ws || !cur) { if (busy > 25) end('The online world is busy right now. Try again in a minute.'); else again(250 + Math.random() * 500 + busy * 60); } ws.close(); break;
       case 'moved': told = true; if (cur === ws) { cur = null; again(400 + Math.random() * 600); } ws.close(); break;
       case 'renew': if (cur === ws) open(true); break;
-      case 'refused': if (cur === ws) end(m.m); break;
+      case 'refused': if (cur === ws) { if (m.need === 'wallet') { store.del('skyclaim.wallet'); store.del('skyclaim.token'); } end(m.m); } break;
       case 'init': case 'resumed': live = joined = true; tries = busy = 0; warned = false; cur = ws; if (hopper === ws) hopper = null; if (m.t === 'init') on(m); break;
       default: if (cur === ws) on(m); } };
     ws.onclose = () => { clearTimeout(late); if (dead || told) return; if (hopper === ws) { hopper = null; if (cur) return; } else { if (cur !== ws) return; cur = null; if (hopper) return; } if (++tries > 7) return end(joined ? 'Lost the connection to the online world.' : 'Could not reach the online world. Solo play still works.'); if (joined && !warned) { warned = true; on({ t: 'toast', m: 'Reconnecting…' }); } again(Math.min(5000, 500 * tries)); };

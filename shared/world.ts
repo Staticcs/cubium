@@ -1,5 +1,5 @@
 // Deterministic world: the same code runs in the browser and on the server.
-import { ID, SOLID } from './blocks.ts';
+import { ID, SOLID } from './blocks.ts'; import { SOLID_R, SOLID_BITS } from './solids.ts';
 export const H = 64, CS = 16, GROUND = 32; // feet stand at y=32
 const R = 264, S60 = Math.sin(Math.PI / 3);
 export type Island = { id: number; name: string; kind: 'town' | 'land' | 'wilds'; x: number; z: number; half: number; top: string; side: 'x-' | 'x+' | 'z-' | 'z+' | ''; crop?: string; blurb: string };
@@ -79,6 +79,10 @@ export const BUILDINGS: { m: string; x: number; z: number; s: number; r: number;
   { m: 'building_home_A_red', x: 32, z: -11, s: 9, r: -Math.PI / 2, fx: 3, fz: 3, h: 6 },
   { m: 'building_well_green', x: 0, z: 0, s: 6, r: 0, fx: 2, fz: 2, h: 3 },
 ];
+// smaller things standing around Town: model name, x, z, size, turn
+export const PROPS: [string, number, number, number, number][] = [['barrel', 5.5, -15.5, 6, 0], ['barrel', 4.4, -16.2, 6, 1], ['crate_A_big', -4.5, -15.5, 6, .4], ['sack', -4, -14, 7, 0], ['wheelbarrow', 19.5, 24, 5, .7], ['weaponrack', 15.8, -15.4, 6, -.5], ['resource_lumber', -31, 3, 6, .3], ['tent', -27, -22, 9, .9], ['flag_red', 2.6, -13.2, 12, 0], ['flag_red', -2.6, -13.2, 12, 0]];
+// the crystal beacon beside each dock
+export const beaconOf = (is: Island) => { const d = dockOf(is), x = is.side[0] === 'x'; return { x: d.x - (x ? 0 : 5.4), z: d.z - (x ? 5.4 : 0), r: 1 }; };
 export const NEAR_TOWN = 40;
 // free beds in town and in the Wilds
 export function freeBed(x: number, z: number) {
@@ -93,6 +97,13 @@ export const isDeep = (x: number, z: number) => { const w = ISLANDS[6]; return M
 // height of the natural surface (first free y), or 0 for sky
 export function surface(x: number, z: number) { const i = islandAt(x, z); if (!i) return 0; return GROUND + (i.is.kind === 'wilds' ? wildsHill(x, z) : 0); }
 
+// ---- exact outlines of buildings and props, in quarter blocks around Town. Rebuild solids.ts with tools/make-solids.mjs after moving any of them
+let mask: Uint8Array | null = null; const BEACONS = ISLANDS.filter(i => i.id).map(beaconOf);
+export function modelHits(x: number, y: number, z: number, r: number) {
+  if (y < GROUND - 1 || y > GROUND + 14) return false; for (const b of BEACONS) if (Math.abs(b.x - x) < 3 && Math.abs(b.z - z) < 3) { const dx = Math.max(0, Math.abs(b.x - x) - r), dz = Math.max(0, Math.abs(b.z - z) - r); if (dx * dx + dz * dz < b.r * b.r) return true; }
+  if (Math.abs(x) > SOLID_R + 1 || Math.abs(z) > SOLID_R + 1) return false; if (!mask) { const t = atob(SOLID_BITS); mask = new Uint8Array(t.length); for (let i = 0; i < t.length; i++) mask[i] = t.charCodeAt(i); }
+  const N = SOLID_R * 8, q = (v: number) => Math.max(0, Math.min(N - 1, Math.floor((v + SOLID_R) * 4))); for (let j = q(z - r); j <= q(z + r); j++) for (let i = q(x - r); i <= q(x + r); i++) { const k = j * N + i; if (mask[k >> 3] >> (k & 7) & 1) return true; } return false;
+}
 export class World {
   chunks = new Map<number, Uint8Array>();
   edits = new Map<number, Map<number, number>>();
@@ -121,12 +132,13 @@ export class World {
   }
   openIsland(id: number) { this.open.add(id); this.chunks.clear(); }
   solid(x: number, y: number, z: number) { return SOLID[this.get(Math.floor(x), Math.floor(y), Math.floor(z))]; }
+  // The building blocks called "barrier" only steer the camera. What stops people in Town is the exact outline of each model, from solids.ts.
   boxHits(x: number, y: number, z: number, r = 0.3, h = 1.7) {
     for (let bx = Math.floor(x - r); bx <= Math.floor(x + r); bx++) for (let bz = Math.floor(z - r); bz <= Math.floor(z + r); bz++)
-      for (let by = Math.floor(y); by <= Math.floor(y + h); by++) if (SOLID[this.get(bx, by, bz)]) return true;
-    return false;
+      for (let by = Math.floor(y); by <= Math.floor(y + h); by++) { const b = this.get(bx, by, bz); if (SOLID[b] && b !== ID.barrier) return true; }
+    return modelHits(x, y, z, r);
   }
-  groundAt(x: number, z: number, from = H - 1) { for (let y = Math.min(H - 1, Math.floor(from)); y >= 0; y--) if (SOLID[this.get(Math.floor(x), y, Math.floor(z))]) return y + 1; return 0; }
+  groundAt(x: number, z: number, from = H - 1) { for (let y = Math.min(H - 1, Math.floor(from)); y >= 0; y--) { const b = this.get(Math.floor(x), y, Math.floor(z)); if (SOLID[b] && b !== ID.barrier) return y + 1; } return 0; }
 
   generate(cx: number, cz: number): Uint8Array {
     const c = new Uint8Array(CS * CS * H); const x0 = cx * CS, z0 = cz * CS;

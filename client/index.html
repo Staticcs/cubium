@@ -19,11 +19,13 @@
     <input id="name" maxlength="16" autocomplete="off" placeholder="Pick a name">
     <div id="skins" class="looks"></div>
     <button class="big" id="play" type="submit" disabled>Loading the world…</button>
-    <div id="onl" hidden><button type="button" id="playsolo" class="alt" disabled>Play solo</button><button type="button" id="wallet" class="alt" disabled>Use a wallet</button></div>
+    <div id="onl" hidden><button type="button" id="playsolo" class="alt" disabled>Play solo</button></div>
     <button type="button" id="seemap" class="alt">See the land map</button>
     <p id="mode"></p>
+    <div id="ca"><b></b><code></code><button type="button" aria-label="Copy the token address">Copy</button><a target="_blank" rel="noopener">pump.fun</a></div>
   </form>
 </section>
+<div id="wallets" hidden role="dialog" aria-modal="true" aria-label="Wallets"></div>
 <div id="hud" hidden>
   <div id="tl"><div id="ring"><b id="lv"></b></div><div id="stats"><div id="gold"><span class="coin"></span><b></b></div><div class="mini2"><span class="dot hp"></span><span id="hpn"></span><span class="dot en"></span><span id="enn"></span></div></div></div>
   <div id="tr"><div id="clock"></div><div id="place"></div></div>
