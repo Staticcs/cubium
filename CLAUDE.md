@@ -17,6 +17,7 @@
 - Online on Vercel, only the server holding the lease may run the world (`server/home.ts`). Every save must go through its version check. Never write the world file any other way.
 - The land map is photographed from the real world by `client/src/aerial.ts` with the game's own renderer and mesh workers. The game does not draw while the map is open, and `S.mapClosed()` must restore the canvas size.
 - What stops people in Town is `shared/solids.ts`, the exact outlines of the models. After moving anything in `BUILDINGS` or `PROPS`, run `node tools/make-solids.mjs`.
+- `ONLINE` in `shared/config.ts` turns the live site's multiplayer on or off. When off, `api/play` refuses connections and the client plays solo with one save per wallet.
 - The live site needs a wallet to play (`needWallet` on the server, `client/src/connect.ts` in the browser). It only ever asks for a signed text message.
 - `TOKEN` in `shared/config.ts` is the mainnet $CUBS address, for display only.
 - An `Actor`'s head turn is added on top of the animation. Undo it before `mix.update`, because the mixer skips writes when nothing changed.

@@ -1,6 +1,8 @@
 // Every price, yield and limit in the game lives here.
 export const GAME_NAME = 'Cubium';
 
+// Multiplayer on the live site. false = everyone plays their own world, saved in their browser. The shared world's save file is kept.
+export const ONLINE = false;
 // The game's token on Solana mainnet. Shown to players only: nothing in the game spends it yet, and land sales stay on devnet until they are reviewed.
 export const TOKEN = { symbol: '$CUBS', address: '6ZDaKvguvWEURSi6tE8YfgDjgPv8TcHPd9pPqyT2pump' };
 export const CFG = {

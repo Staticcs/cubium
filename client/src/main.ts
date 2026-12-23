@@ -7,7 +7,7 @@ import type { Plot, Bed, Listing } from '../../shared/game.ts';
 import { blockTexture, detailTexture, layerOf } from './textures.ts';
 import MeshWorker from './mesh.worker.ts?worker&inline';
 import { meshChunk, meshFar, blockMaterial, groundMaterial, toGeometry, setLush, wind, type Geo } from './mesher.ts';
-import { solo, online, peekSolo, peekOnline, store, type Net } from './net.ts';
+import { solo, soloFor, online, peekSolo, peekOnline, store, type Net } from './net.ts';
 import { Actor, loadModels, prop, turntable, portraits } from './actors.ts';
 import { validSkin } from '../../shared/looks.ts';
 import { looksPicker } from './looks.ts';
@@ -270,8 +270,8 @@ let aerialFor: World | null = null;
 initUI(S);
 const nameI = $('#name') as HTMLInputElement, play = $('#play') as HTMLButtonElement; nameI.value = store.get('skyclaim.name') || ''; skin = +(store.get('skyclaim.skin') || 0) || 0; if (!validSkin(skin)) skin = 0; let doll: ReturnType<typeof turntable> | null = null;
 const SERVER: string = (() => { const at = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}`, q = new URLSearchParams(location.search).get('server'); return __SINGLE__ ? '' : q && location.hostname === 'localhost' ? q : __SERVER__ === 'same' ? at : __SERVER__.startsWith('/') ? at + __SERVER__ : __SERVER__; })();
-const NEED = __WALLET__ && !!SERVER; if (NEED) listen(); $('#onl').hidden = !SERVER || NEED; $('#ca b').textContent = TOKEN.symbol; $('#ca code').textContent = TOKEN.address.slice(0, 6) + '…' + TOKEN.address.slice(-6); ($('#ca a') as HTMLAnchorElement).href = 'https://pump.fun/coin/' + TOKEN.address; $('#ca button').onclick = async () => { const b = $('#ca button'); try { await navigator.clipboard.writeText(TOKEN.address); b.textContent = 'Copied'; } catch { $('#ca code').textContent = TOKEN.address; b.textContent = 'Select it'; } setTimeout(() => { b.textContent = 'Copy'; }, 1600); };
-$('#mode').textContent = NEED ? (store.get('skyclaim.wallet') ? `Wallet ${store.get('skyclaim.wallet')!.slice(0, 4)}…${store.get('skyclaim.wallet')!.slice(-4)}. Everyone shares one world.` : 'Your wallet is your account. Signing in is free and moves no funds.') : SERVER ? 'Online, everyone shares one world. Solo is saved in this browser.' : 'Solo play, saved in this browser.';
+const NEED = __WALLET__; if (NEED) listen(); $('#onl').hidden = !SERVER || NEED; $('#ca b').textContent = TOKEN.symbol; $('#ca code').textContent = TOKEN.address.slice(0, 6) + '…' + TOKEN.address.slice(-6); ($('#ca a') as HTMLAnchorElement).href = 'https://pump.fun/coin/' + TOKEN.address; $('#ca button').onclick = async () => { const b = $('#ca button'); try { await navigator.clipboard.writeText(TOKEN.address); b.textContent = 'Copied'; } catch { $('#ca code').textContent = TOKEN.address; b.textContent = 'Select it'; } setTimeout(() => { b.textContent = 'Copy'; }, 1600); };
+$('#mode').textContent = NEED ? (store.get('skyclaim.wallet') ? `Wallet ${store.get('skyclaim.wallet')!.slice(0, 4)}…${store.get('skyclaim.wallet')!.slice(-4)}. ${SERVER ? 'Everyone shares one world.' : 'Your world is saved in this browser.'}` : SERVER ? 'Your wallet is your account. Signing in is free and moves no funds.' : 'Your wallet is your account. Connecting is free and moves no funds.') : SERVER ? 'Online, everyone shares one world. Solo is saved in this browser.' : 'Solo play, saved in this browser.';
 function enter(isSolo: boolean, extra: any = {}) {
   const name = nameI.value.trim().slice(0, 16) || 'Player' + Math.floor(Math.random() * 900 + 100); store.set('skyclaim.name', name); startAudio(); S.solo = isSolo; const buttons = document.querySelectorAll<HTMLButtonElement>('#start button.big,#onl button'); buttons.forEach(b => { b.disabled = true; }); if (!isSolo) $('#mode').textContent = 'Joining the online world…'; else engage();
   const first = (m: any) => { on(m); if (m.t === 'init' && joining) store.set('skyclaim.wallet', joining); if (m.t === 'init' && !started) begin(); };
@@ -281,15 +281,15 @@ function begin() {
   try { S.did = JSON.parse(store.get('skyclaim.did') || '{}'); const h = JSON.parse(store.get('skyclaim.hot') || 'null'); if (h?.length === 9) S.hot = h; } catch { /* defaults */ }
   sentHold = '?'; me?.dispose(); me = new Actor(skin); scene.add(me.root); cam.clearViewOffset(); buildFar(); S.plots.forEach((_, k) => flag(k)); stream(400); started = true; since = performance.now(); borders(true); $('#title').hidden = true; $('#hud').hidden = false; startBar(); hud(); canvas.focus(); yaw = 0; pitch = .32; engage();
 }
-$('#seemap').onclick = async () => { const d = SERVER ? await peekOnline(SERVER).catch(() => null) : peekSolo(); if (SERVER && !d) toast('Could not load the live map.', true); if (d) { S.world = new World(d.open); shareWorld(); S.plots = new Map(d.plots.map((l: any) => [l.id, l])); } openLand(); };
+$('#seemap').onclick = async () => { if (NEED && !SERVER) soloFor(store.get('skyclaim.wallet') || ''); const d = SERVER ? await peekOnline(SERVER).catch(() => null) : peekSolo(); if (SERVER && !d) toast('Could not load the live map.', true); if (d) { S.world = new World(d.open); shareWorld(); S.plots = new Map(d.plots.map((l: any) => [l.id, l])); } openLand(); };
 $('#start').onsubmit = e => { e.preventDefault(); if (play.disabled) return; if (NEED) walletPlay(); else enter(!SERVER); }; $('#playsolo').onclick = () => enter(true); $('#hint').onclick = () => { canvas.focus(); engage(); };
 // where a wallet is required, the wallet is the account: connect, sign one free message, play
 let joining = ''; // remembered only once the server has let this wallet in
 async function walletPlay() {
   const say = (m: string) => { $('#mode').textContent = m; }, w = await choose(touch, store.get('skyclaim.walletName')); if (!w) return; play.disabled = true; say(`Check ${w.name} to connect…`);
   try {
-    const last = store.get('skyclaim.wallet'), address = await (last ? w.connect(true).catch(() => w.connect()) : w.connect()); let proof: any; if (last !== address || !store.get('skyclaim.token')) { say(`Sign the free message in ${w.name}. It moves no funds.`); proof = await signIn(w, address, SERVER); }
-    store.set('skyclaim.walletName', w.name); w.onChange(a => { if (a && a !== address && net) { net.close(); store.del('skyclaim.wallet'); location.reload(); } }); play.disabled = false; joining = address; enter(false, proof ? { proof } : {});
+    const last = store.get('skyclaim.wallet'), address = await (last ? w.connect(true).catch(() => w.connect()) : w.connect()); let proof: any; if (!SERVER) soloFor(address); else if (last !== address || !store.get('skyclaim.token')) { say(`Sign the free message in ${w.name}. It moves no funds.`); proof = await signIn(w, address, SERVER); }
+    store.set('skyclaim.walletName', w.name); w.onChange(a => { if (a && a !== address && net) { net.close(); store.del('skyclaim.wallet'); location.reload(); } }); play.disabled = false; joining = address; enter(!SERVER, proof ? { proof } : {});
   } catch (e: any) { play.disabled = false; say(/reject|denied|cancel|declin/i.test(e?.message || '') ? 'You cancelled in your wallet. Press the button to try again.' : e?.message || 'The wallet did not connect.'); }
 }
 (async () => {

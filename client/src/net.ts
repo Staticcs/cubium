@@ -2,8 +2,10 @@
 import { Game } from '../../shared/game.ts';
 import { SOLO } from '../../shared/config.ts';
 export type Net = { send: (m: any) => void; close: () => void; solo: boolean; reset?: () => void };
-const KEY = 'skyclaim.solo.v1';
+const OLD = 'skyclaim.solo.v1'; let KEY = OLD;
 export const store = { get(k: string) { try { return localStorage.getItem(k); } catch { return null; } }, set(k: string, v: string) { try { localStorage.setItem(k, v); } catch { /* private mode */ } }, del(k: string) { try { localStorage.removeItem(k); } catch { /* */ } } };
+// one saved world per wallet. The first wallet used in a browser takes over the world saved before wallets
+export function soloFor(wallet: string) { KEY = wallet ? OLD + '.' + wallet : OLD; if (wallet && !store.get(KEY)) { const o = store.get(OLD); if (o) { store.set(KEY, o); if (store.get(KEY)) store.del(OLD); } } }
 export function solo(name: string, skin: number, on: (m: any) => void): Net {
   const g = new Game({ cfg: SOLO, emit: (to, m) => { if (to === null || to === 'me') queueMicrotask(() => on(structuredClone(m))); } });
   let saved = null; try { saved = JSON.parse(store.get(KEY) || 'null'); } catch { /* start fresh */ }
