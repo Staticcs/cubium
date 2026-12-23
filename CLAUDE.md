@@ -10,3 +10,5 @@
 - The world is a block grid in the rules but is drawn smooth. `client/src/mesher.ts` rounds it: natural blocks (the `NAT` list) melt into one surface, built pieces get joined soft edges. Never let drawing change collision or rules.
 - `client/src/items.ts` makes one 3D model per item, used both in the hand and for its bag icon. A new item needs a model there.
 - The item bar's buttons are created once and repainted. Do not rebuild them on every update, or taps get lost.
+- World geometry is built in `client/src/mesh.worker.ts`. Any change to the client's world must go through `blockChanged` or `shareWorld`, so the workers' copies stay in step.
+- Graphics levels live at the top of `client/src/main.ts`. Auto may move down when slow, but must be able to move back up.

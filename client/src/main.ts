@@ -4,8 +4,9 @@ import { World, ISLANDS, BUILDINGS, CS, H, GROUND, plotAt, plotRect, plotIsland,
 import { BLOCKS, BY, ID, SOLID, itemName } from '../../shared/blocks.ts';
 import { CFG, CROPS, TOOLS, type Cfg } from '../../shared/config.ts';
 import type { Plot, Bed, Listing } from '../../shared/game.ts';
-import { blockTexture } from './textures.ts';
-import { meshChunk, meshFar, blockMaterial, groundMaterial, wind } from './mesher.ts';
+import { blockTexture, detailTexture, layerOf } from './textures.ts';
+import MeshWorker from './mesh.worker.ts?worker&inline';
+import { meshChunk, meshFar, blockMaterial, groundMaterial, toGeometry, setLush, wind, type Geo } from './mesher.ts';
 import { solo, online, peekSolo, peekOnline, store, type Net } from './net.ts';
 import { Actor, loadModels, prop, SKINS } from './actors.ts';
 import { Sky } from './sky.ts';
@@ -21,14 +22,23 @@ const canvas = $('#view') as HTMLCanvasElement;
 const R3 = new THREE.WebGLRenderer({ canvas, antialias: !touch, powerPreference: 'high-performance' });
 R3.shadowMap.enabled = true; R3.shadowMap.type = THREE.PCFSoftShadowMap; R3.toneMapping = THREE.NoToneMapping;
 const scene = new THREE.Scene(), cam = new THREE.PerspectiveCamera(62, 1, .1, 1600);
-let dpr = Math.min(devicePixelRatio, touch ? 1.5 : 2);
-function size() { R3.setPixelRatio(dpr); R3.setSize(innerWidth, innerHeight, false); cam.aspect = innerWidth / innerHeight; cam.updateProjectionMatrix(); } addEventListener('resize', size); size();
-let VIEW = touch ? 4 : 6; // chunks drawn in full detail
+// ---------- graphics levels. Auto starts from the graphics card, then moves up or down with the real frame rate
+type Level = { name: string; scale: number; cap: number; view: number; shadow: number; half: number; lush: number; far: number };
+const LEVELS: Level[] = [
+  { name: 'Low', scale: .9, cap: 1.25, view: 4, shadow: 1024, half: 36, lush: .35, far: 4 },
+  { name: 'Medium', scale: 1, cap: 1.75, view: touch ? 5 : 7, shadow: 2048, half: 44, lush: touch ? .5 : .8, far: touch ? 4 : 2 },
+  { name: 'High', scale: 1.25, cap: 2.25, view: touch ? 7 : 10, shadow: 4096, half: 62, lush: 1, far: 2 },
+  { name: 'Ultra', scale: 1.7, cap: 3, view: 14, shadow: 4096, half: 72, lush: 1.4, far: 2 }];
+const GPU = (() => { try { const g = R3.getContext(), e = g.getExtension('WEBGL_debug_renderer_info'); return e ? String(g.getParameter(e.UNMASKED_RENDERER_WEBGL)) : ''; } catch { return ''; } })();
+const guess = /swiftshader|llvmpipe|software|basic render/i.test(GPU) ? 0 : touch ? 1 : /RTX [2-9]\d|RX [6-9]\d{3}|Apple M\d+ (Pro|Max|Ultra)/i.test(GPU) ? 3 : /GTX|RTX|Radeon RX|Apple M\d|Arc/i.test(GPU) ? 2 : 1;
+let gfx = store.get('skyclaim.gfx') || 'auto', level = LEVELS.findIndex(l => l.name === gfx), ceiling = 3; if (level < 0) { gfx = 'auto'; level = guess; } const L = () => LEVELS[level];
+function size() { const l = L(); let r = Math.min(devicePixelRatio * l.scale, l.cap); r = Math.min(r, Math.sqrt(15e6 / Math.max(1, innerWidth * innerHeight))); R3.setPixelRatio(r); R3.setSize(innerWidth, innerHeight, false); cam.aspect = innerWidth / innerHeight; cam.updateProjectionMatrix(); } addEventListener('resize', size); size();
+function setLevel(n: number) { n = Math.max(0, Math.min(3, n)); if (n === level) return; const was = L(); level = n; size(); sky?.shadows(L().shadow, L().half); if (was.lush !== L().lush) { setLush(L().lush); tell({ t: 'lush', n: L().lush }); restale(); } if (was.far !== L().far) buildFar(); }
 
 // ---------- shared state, read by the UI
 let net: Net | null = null, offset = 0;
 export const S = {
-  you: null as any, cfg: CFG as Cfg, world: new World(), plots: new Map<number, Plot & { active: boolean }>(), beds: new Map<string, Bed>(), market: new Map<number, Listing>(), eco: {} as any, claimMode: 'gold', solo: true, touch, fee: undefined as number | undefined,
+  you: null as any, cfg: CFG as Cfg, world: new World(), plots: new Map<number, Plot & { active: boolean }>(), beds: new Map<string, Bed>(), market: new Map<number, Listing>(), eco: {} as any, claimMode: 'gold', solo: true, touch, get graphics() { return gfx === 'auto' ? `Auto (${L().name})` : gfx; }, setGraphics(n: string) { gfx = n; store.set('skyclaim.gfx', n); ceiling = 3; const i = LEVELS.findIndex(l => l.name === n); setLevel(i < 0 ? guess : i); }, fee: undefined as number | undefined,
   pos: { x: .5, y: 32, z: 11.5, ry: Math.PI }, slot: 0, hot: ['tool', 'wheat_seed', 'bed', 'planks', '', '', '', '', ''] as string[], did: {} as Record<string, boolean>,
   now: () => Date.now() + offset, send: (m: any) => net?.send(m), myPlots: () => [...S.plots.values()].filter(l => l.owner === S.you?.id),
   mark(k: string) { if (!S.did[k]) { S.did[k] = true; store.set('skyclaim.did', JSON.stringify(S.did)); hud(); } }, saveHot() { store.set('skyclaim.hot', JSON.stringify(S.hot)); }, onSlot() { /* the hand updates itself */ }, onPanel(o: boolean) { keys.clear(); acting = false; if (o) relock = locked || relock; else { canvas.focus(); if (relock) { relock = false; try { const p: any = canvas.requestPointerLock(); p?.catch?.(() => { /* click the game to look around again */ }); } catch { /* same */ } } } },
@@ -41,20 +51,31 @@ let goal: number | null = null, relock = false;
 
 // ---------- world rendering
 const tex = blockTexture();
-const mSolid = blockMaterial(tex), mClear = blockMaterial(tex, true); const mGround = groundMaterial(); setItemMaterials(mSolid, mGround);
-type Ch = { cx: number; cz: number; m: THREE.Mesh[] }; const near = new Map<number, Ch>(); const dirty = new Set<number>(); let far: THREE.Mesh | null = null;
-const farU = { c: { value: new THREE.Vector2() }, r: { value: 0 } }; const farMat = new THREE.MeshLambertMaterial({ vertexColors: true });
-farMat.onBeforeCompile = s => { s.uniforms.uC = farU.c; s.uniforms.uR = farU.r; s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vW;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvW=position-normal*.3;'); s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vW;uniform vec2 uC;uniform float uR;').replace('#include <map_fragment>', 'vec2 q=abs(floor(vW.xz/16.)-uC); if(max(q.x,q.y)<=uR) discard;'); };
-function buildFar() { const g = meshFar(S.world); if (far) { far.geometry.dispose(); far.geometry = g; } else { far = new THREE.Mesh(g, farMat); far.frustumCulled = false; scene.add(far); } }
-function remesh(k: number) { const c = near.get(k); if (!c) return; for (const m of c.m) { scene.remove(m); m.geometry.dispose(); } c.m = []; const g = meshChunk(S.world, c.cx, c.cz); for (const [geo, mat] of [[g.ground, mGround], [g.built, mSolid], [g.clear, mClear]] as const) { if (!geo) continue; const m = new THREE.Mesh(geo, mat); m.receiveShadow = true; if (mat === mClear) m.renderOrder = 2; else m.castShadow = true; scene.add(m); c.m.push(m); } }
-function stream(budget: number) {
-  const px = Math.floor(S.pos.x) >> 4, pz = Math.floor(S.pos.z) >> 4; const end = performance.now() + budget;
-  for (const k of dirty) { dirty.delete(k); remesh(k); }
-  for (const [k, c] of near) if (Math.max(Math.abs(c.cx - px), Math.abs(c.cz - pz)) > VIEW + 1) { for (const m of c.m) { scene.remove(m); m.geometry.dispose(); } near.delete(k); }
-  let full = VIEW; outer: for (let r = 0; r <= VIEW; r++) for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) { if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue; const cx = px + dx, cz = pz + dz, k = World.key(cx, cz); if (near.has(k)) continue; if (performance.now() > end) { full = r - 1; break outer; } near.set(k, { cx, cz, m: [] }); remesh(k); }
-  farU.c.value.set(px, pz); farU.r.value = full; return full >= VIEW;
+const mSolid = blockMaterial(tex), mClear = blockMaterial(tex, true); const detail = detailTexture(touch ? 512 : 1024), mGround = groundMaterial(detail); setItemMaterials(mSolid, mGround);
+type Ch = { cx: number; cz: number; m: THREE.Mesh[]; v: number; sent: number; ready: boolean }; const near = new Map<number, Ch>(); const dirty = new Set<number>(); let far: THREE.Mesh | null = null, farV = 0, ringDirty = true, full = -1;
+const farU = { c: { value: new THREE.Vector2() }, r: { value: -1 } }; const farMat = groundMaterial(detail, farU);
+// Helpers build the scenery in the background; if they cannot run, the main thread does it
+type Hand = { w: Worker; busy: number }; const crew: Hand[] = []; const tell = (m: any) => { for (const h of crew) h.w.postMessage(m); };
+function hire() { try { const n = touch ? 2 : Math.max(2, Math.min(8, (navigator.hardwareConcurrency || 4) - 2)); for (let i = 0; i < n; i++) { const h: Hand = { w: new MeshWorker(), busy: 0 }; h.w.onmessage = ({ data: m }) => { h.busy--; if (m.t === 'far') { if (m.v === farV) putFar(m.g); } else { const c = near.get(m.k); if (c && c.v === m.v) show3d(c, m.g); else if (c) c.sent = -1; } pump(); }; h.w.onerror = e => { e.preventDefault?.(); const at = crew.indexOf(h); if (at >= 0) crew.splice(at, 1); for (const c of near.values()) if (!c.ready || c.sent !== c.v) c.sent = -1; if (!far && !crew.length) putFar(meshFar(S.world, 4)); }; crew.push(h); } } catch { crew.length = 0; } tell({ t: 'layers', l: layerOf }); tell({ t: 'lush', n: L().lush }); setLush(L().lush); }
+const shareWorld = () => tell({ t: 'world', open: [...S.world.open], edits: [...S.world.edits].map(([k, e]) => [k, [...e]]) });
+function restale() { for (const c of near.values()) { c.v++; c.sent = -1; } } // keep showing the old shape until the new one is ready
+function putFar(g: Geo) { const q = toGeometry(g); if (far) { far.geometry.dispose(); far.geometry = q; } else { far = new THREE.Mesh(q, farMat); far.frustumCulled = false; scene.add(far); } }
+function buildFar() { farV++; if (crew.length) { crew[0].busy++; crew[0].w.postMessage({ t: 'far', s: L().far, v: farV }); } else putFar(meshFar(S.world, 4)); }
+function show3d(c: Ch, g: ReturnType<typeof meshChunk>) { for (const m of c.m) { scene.remove(m); m.geometry.dispose(); } c.m = []; for (const [geo, mat] of [[g.ground, mGround], [g.built, mSolid], [g.clear, mClear]] as const) { if (!geo) continue; const m = new THREE.Mesh(toGeometry(geo), mat); m.receiveShadow = true; m.matrixAutoUpdate = false; if (mat === mClear) m.renderOrder = 2; else m.castShadow = true; scene.add(m); c.m.push(m); } c.sent = c.v; if (!c.ready) { c.ready = true; ringDirty = true; } }
+let order: [number, number][] = [], orderFor = -1; const home = () => [Math.floor(S.pos.x) >> 4, Math.floor(S.pos.z) >> 4] as const;
+function pump() {
+  if (!crew.length) return; const V = L().view, [px, pz] = home(); if (orderFor !== V) { orderFor = V; order = []; for (let z = -V; z <= V; z++) for (let x = -V; x <= V; x++) order.push([x, z]); order.sort((a, b) => Math.hypot(...a) - Math.hypot(...b)); }
+  let room = crew.reduce((n, h) => n + Math.max(0, 3 - h.busy), 0); if (room) for (const [dx, dz] of order) { const cx = px + dx, cz = pz + dz, k = World.key(cx, cz); let c = near.get(k); if (!c) near.set(k, c = { cx, cz, m: [], v: 0, sent: -1, ready: false }); if (c.sent === c.v) continue; const h = crew.reduce((a, b) => b.busy < a.busy ? b : a); c.sent = c.v; h.busy++; h.w.postMessage({ t: 'chunk', k, cx, cz, v: c.v }); if (--room <= 0) break; }
 }
-function blockChanged(x: number, z: number) { for (let i = -2; i <= 2; i += 2) for (let j = -2; j <= 2; j += 2) { const k = World.key((x + i) >> 4, (z + j) >> 4); if (near.has(k)) dirty.add(k); } }
+function stream(budget: number) {
+  const V = L().view, [px, pz] = home(); for (const k of dirty) { dirty.delete(k); const c = near.get(k); if (c) { c.v++; show3d(c, meshChunk(S.world, c.cx, c.cz)); } } // your own edits appear at once
+  for (const [k, c] of near) if (Math.max(Math.abs(c.cx - px), Math.abs(c.cz - pz)) > V + 1) { for (const m of c.m) { scene.remove(m); m.geometry.dispose(); } near.delete(k); ringDirty = true; }
+  if (crew.length) pump(); else { const end = performance.now() + budget; outer: for (let r = 0; r <= V; r++) for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) { if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue; const cx = px + dx, cz = pz + dz, k = World.key(cx, cz); let c = near.get(k); if (c && c.sent === c.v) continue; if (performance.now() > end) break outer; if (!c) near.set(k, c = { cx, cz, m: [], v: 0, sent: -1, ready: false }); show3d(c, meshChunk(S.world, cx, cz)); } }
+  if (ringDirty || farU.c.value.x !== px || farU.c.value.y !== pz) { ringDirty = false; full = V; ring: for (let r = 0; r <= V; r++) for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) if (Math.max(Math.abs(dx), Math.abs(dz)) === r && !near.get(World.key(px + dx, pz + dz))?.ready) { full = r - 1; break ring; } farU.c.value.set(px, pz); farU.r.value = full; }
+}
+const readyTo = async (r: number) => { for (let i = 0; i < 400 && (full < r || !far); i++) { stream(12); await new Promise(f => setTimeout(f, 25)); } };
+let trip = 0; async function arrive(x: number, z: number) { const id = ++trip, f = $('#fly'), t = performance.now(); f.textContent = `Arriving at ${islandAt(Math.floor(x), Math.floor(z))?.is.name || 'the bridge'}`; f.classList.add('on'); await new Promise(r => setTimeout(r, 60)); while (id === trip && performance.now() - t < 4000 && (performance.now() - t < 450 || full < Math.min(4, L().view))) await new Promise(r => setTimeout(r, 40)); if (id === trip) f.classList.remove('on'); }
+function blockChanged(x: number, y: number, z: number) { tell({ t: 'set', x, y, z, b: S.world.get(x, y, z) }); for (let i = -2; i <= 2; i += 2) for (let j = -2; j <= 2; j += 2) { const k = World.key((x + i) >> 4, (z + j) >> 4); if (near.has(k)) dirty.add(k); } }
 
 // ---------- crops
 const cropGeo = (() => { const mk = (parts: THREE.BufferGeometry[]) => { const p: number[] = [], n: number[] = [], ix: number[] = []; for (const g of parts) { const b = p.length / 3; p.push(...g.attributes.position.array as any); n.push(...g.attributes.normal.array as any); ix.push(...(g.index ? Array.from(g.index.array) : Array.from({ length: g.attributes.position.count }, (_, i) => i)).map(i => i + b)); } const o = new THREE.BufferGeometry(); o.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); o.setAttribute('normal', new THREE.Float32BufferAttribute(n, 3)); o.setIndex(ix); return o; }; const at = [[-.24, -.2], [.23, -.25], [-.2, .24], [.25, .21]];
@@ -96,14 +117,14 @@ function drawPuffs(dt: number) { for (let i = 0; i < PN; i++) { const p = ps[i];
 const others = new Map<string, Actor>(), mobs = new Map<number, Actor & { t?: number }>(); let me: Actor, sky: Sky, marks: Landmarks, skin = 0;
 function on(m: any) {
   switch (m.t) {
-    case 'init': { S.you = m.you; S.cfg = m.cfg; S.claimMode = m.claimMode; offset = m.now - Date.now(); S.world = new World(m.open); for (const [k, e] of m.edits) { const mm = new Map<number, number>(); for (let i = 0; i < e.length; i += 2) mm.set(e[i], e[i + 1]); S.world.edits.set(k, mm); } S.plots = new Map(m.plots.map((p: any) => [p.id, p])); S.beds = new Map(m.beds); S.market = new Map(m.market.map((l: any) => [l.id, l])); S.eco = m.eco; for (const o of others.values()) o.dispose(); others.clear(); for (const k of near.keys()) dirty.add(k); if (started) { buildFar(); [...flags.keys()].forEach(flag); S.plots.forEach((_, k) => flag(k)); borders(true); } rebed(); refresh(); break; }
+    case 'init': { S.you = m.you; S.cfg = m.cfg; S.claimMode = m.claimMode; offset = m.now - Date.now(); S.world = new World(m.open); for (const [k, e] of m.edits) { const mm = new Map<number, number>(); for (let i = 0; i < e.length; i += 2) mm.set(e[i], e[i + 1]); S.world.edits.set(k, mm); } S.plots = new Map(m.plots.map((p: any) => [p.id, p])); S.beds = new Map(m.beds); S.market = new Map(m.market.map((l: any) => [l.id, l])); S.eco = m.eco; for (const o of others.values()) o.dispose(); others.clear(); shareWorld(); restale(); if (started) { buildFar(); [...flags.keys()].forEach(flag); S.plots.forEach((_, k) => flag(k)); borders(true); } rebed(); refresh(); break; }
     case 'you': gained(m.you.inv); S.you = m.you; refresh(); break; case 'hp': S.you.hp = m.hp; hud(); break;
     case 'ouch': S.you.hp = m.hp; sfx('ouch'); me.flash = .2; $('#hurt').style.opacity = '.8'; setTimeout(() => $('#hurt').style.opacity = '0', 120); hud(); break;
-    case 'tp': S.pos.x = m.x; S.pos.y = m.y; S.pos.z = m.z; vel.set(0, 0, 0); break;
-    case 'b': { const was = S.world.get(m.x, m.y, m.z); if (was !== m.b) { if (m.b === 0 && !(mineAt && mineAt.x === m.x && mineAt.y === m.y && mineAt.z === m.z)) { /* someone else broke it */ } S.world.set(m.x, m.y, m.z, m.b); blockChanged(m.x, m.z); landBlock(m.x, m.z); } break; }
+    case 'tp': if (started && Math.hypot(m.x - S.pos.x, m.z - S.pos.z) > 45) arrive(m.x, m.z); S.pos.x = m.x; S.pos.y = m.y; S.pos.z = m.z; vel.set(0, 0, 0); break;
+    case 'b': { const was = S.world.get(m.x, m.y, m.z); if (was !== m.b) { if (m.b === 0 && !(mineAt && mineAt.x === m.x && mineAt.y === m.y && mineAt.z === m.z)) { /* someone else broke it */ } S.world.set(m.x, m.y, m.z, m.b); blockChanged(m.x, m.y, m.z); landBlock(m.x, m.z); } break; }
     case 'bed': if (m.bed) S.beds.set(m.k, m.bed); else S.beds.delete(m.k); rebed(); break;
     case 'plot': if (m.plot.owner) { S.plots.set(m.plot.id, m.plot); if (m.plot.id === goal) goal = null; } else S.plots.delete(m.plot.id); flag(m.plot.id); borders(true); refresh(); break;
-    case 'open': S.world.openIsland(m.id); buildFar(); for (const k of near.keys()) dirty.add(k); toast(ISLANDS[m.id].name + ' island is now open!'); refresh(); break;
+    case 'open': S.world.openIsland(m.id); tell({ t: 'open', id: m.id }); buildFar(); restale(); toast(ISLANDS[m.id].name + ' island is now open!'); refresh(); break;
     case 'list': S.market.set(m.l.id, m.l); refresh(); break; case 'unlist': S.market.delete(m.id); refresh(); break; case 'eco': S.eco = m.eco; if (panelOpen() === 'orders') refresh(); break;
     case 'toast': toast(m.m, m.bad); break; case 'chat': chat(m.n, m.m); break; case 'sfx': sfx(m.s); break;
     case 'got': floatText(`+${m.n} ${itemName(m.k)}`, m.x + .5, m.y + 1.6, m.z + .5); if (CROPS[m.k]) { sfx('harvest'); burst(m.x + .5, m.y + 1.4, m.z + .5, CROPS[m.k].color, 16); S.mark('harvest'); } break;
@@ -160,7 +181,7 @@ function use() {
   if (a && (a.b === ID.bed || a.b === ID.pbed)) { const key = `${a.x},${a.y},${a.z}`, b = S.beds.get(key); const crop = k?.endsWith('_seed') ? k.replace('_seed', '') : undefined; if (!b?.crop && !crop && BY[k]?.place !== true) { const s = S.hot.findIndex(h => h.endsWith('_seed') && S.you.inv[h]); if (s >= 0) { S.slot = s; hud(); } return toast('Seeds selected. Press again to plant.'); }
     if (b?.crop || crop) { me.once('Interact', .4, 2); if (b?.crop && !b.water) { sfx('water'); burst(a.x + .5, a.y + 1.5, a.z + .5, 0x5fb4ff, 12, 2); } else if (!b?.crop) sfx('place'); if (!b?.crop) { S.mark('plant'); if (a.b === ID.pbed && plotAt(a.x, a.z) !== null) S.mark('public'); } return S.send({ t: 'farm', x: a.x, y: a.y, z: a.z, crop, fert: k === 'fert' }); } }
   if (a && a.b === ID.forge) return show('bag'); if (a && a.b === ID.stall) return show('market'); if (k === 'bread') return S.send({ t: 'eat' });
-  if (a && BY[k]?.place && plotAt(a.x + a.nx, a.z + a.nz) !== null) { const x = a.x + a.nx, y = a.y + a.ny, z = a.z + a.nz; if (!S.you.inv[k]) return toast('You are out of ' + itemName(k) + '.', true); me.once('Interact', .25, 2.4); if (allowed(x, z) && !S.world.get(x, y, z) && y < 60) { S.world.set(x, y, z, BY[k].id); blockChanged(x, z); sfx('place'); if (k === 'bed' || k === 'planks') S.mark('place'); } return S.send({ t: 'place', x, y, z, b: k }); }
+  if (a && BY[k]?.place && plotAt(a.x + a.nx, a.z + a.nz) !== null) { const x = a.x + a.nx, y = a.y + a.ny, z = a.z + a.nz; if (!S.you.inv[k]) return toast('You are out of ' + itemName(k) + '.', true); me.once('Interact', .25, 2.4); if (allowed(x, z) && !S.world.get(x, y, z) && y < 60) { S.world.set(x, y, z, BY[k].id); blockChanged(x, y, z); sfx('place'); if (k === 'bed' || k === 'planks') S.mark('place'); } return S.send({ t: 'place', x, y, z, b: k }); }
   const b = BUILDINGS.find(b => b.use && Math.hypot(b.x - S.pos.x, b.z - S.pos.z) < 8.5); if (b) return show(b.use === 'craft' ? 'bag' : b.use!); if (BY[k]?.place) toast('You can only build on your own land.', true);
 }
 const allowed = (x: number, z: number) => { const p = plotAt(x, z), l = p === null ? null : S.plots.get(p); return !!l && l.active && (l.owner === S.you.id || l.friends.includes(S.you.name.toLowerCase())); };
@@ -193,10 +214,11 @@ function camera(dt: number) {
   rise *= Math.exp(-dt * 11); const p = S.pos; let want = 0; if (grounded) { for (const [a, b] of [[-.45, 0], [.45, 0], [0, -.45], [0, .45]]) want += Math.max(-1, Math.min(1, S.world.groundAt(p.x + a, p.z + b, p.y + 1.2) - p.y)) / 4; } foot += (want * .8 - foot) * (1 - Math.exp(-dt * 16)); me.set(p.x, p.y - rise + foot, p.z, p.ry); me.root.visible = cd > 1.3; const shoulder = touch ? .3 : .75; camT.set(p.x + Math.cos(yaw) * shoulder, p.y - rise + 1.85, p.z - Math.sin(yaw) * shoulder); const cp = Math.cos(pitch); rd.set(Math.sin(yaw) * cp, Math.sin(pitch), Math.cos(yaw) * cp); let d = dist; for (let t = .3; t <= dist; t += .15) { const x = camT.x + rd.x * t, y = camT.y + rd.y * t, z = camT.z + rd.z * t; const b = S.world.get(Math.floor(x), Math.floor(y), Math.floor(z)); if (SOLID[b] && b !== ID.fence && b !== ID.glass) { d = t - .3; break; } } cd += (d - cd) * (d < cd ? 1 : 1 - Math.exp(-dt * 6)); cam.position.copy(camT).addScaledVector(rd, Math.max(.2, cd)); cam.lookAt(camT); cam.updateMatrixWorld();
 }
 // ---------- main loop
-let last = performance.now(), started = false, ft = 16, slow = 0, tick = 0; const arrow = new THREE.Mesh(new THREE.ConeGeometry(.28, .8, 4), new THREE.MeshLambertMaterial({ color: 0xff7a2f, emissive: 0x7a2f10 })); arrow.visible = false; scene.add(arrow);
+let last = performance.now(), started = false, ft = 16, slow = 0, quick = 0, since = 0, tick = 0; const arrow = new THREE.Mesh(new THREE.ConeGeometry(.28, .8, 4), new THREE.MeshLambertMaterial({ color: 0xff7a2f, emissive: 0x7a2f10 })); arrow.visible = false; scene.add(arrow);
 function frame(t: number) {
   requestAnimationFrame(frame); const raw = (t - last) / 1000; const dt = Math.min(.05, Math.max(.001, raw)); last = t; if (!sky) return; step(dt, t); R3.render(scene, cam);
-  if (raw > .2) return; /* a paused or hidden window says nothing about speed */ ft += (raw * 1000 - ft) * .05; if (started && ft > 30 && document.visibilityState === 'visible') { if ((slow += dt) > 3) { slow = 0; if (dpr > 1) { dpr = Math.max(1, dpr - .35); size(); } else if (VIEW > 3) VIEW--; } } else slow = 0; // eases off on slower devices
+  if (raw > .2 || !started || gfx !== 'auto' || document.visibilityState !== 'visible' || t - since < 5000) { slow = quick = 0; return; } // a paused or loading game says nothing about speed
+  ft += (raw * 1000 - ft) * .05; if (ft > 25) { quick = 0; if ((slow += raw) > 3 && level > 0) { ceiling = level - 1; setLevel(ceiling); since = t; ft = 16; } } else { slow = 0; if (ft < 13 && level < ceiling) { if ((quick += raw) > 6) { setLevel(level + 1); since = t; quick = 0; } } else quick = 0; }
 }
 function step(dt: number, t: number) {
   wind.value = t / 1000; marks.update(t / 1000, sky.night);
@@ -218,16 +240,16 @@ function enter(isSolo: boolean, extra: any = {}) {
 }
 function begin() {
   try { S.did = JSON.parse(store.get('skyclaim.did') || '{}'); const h = JSON.parse(store.get('skyclaim.hot') || 'null'); if (h?.length === 9) S.hot = h; } catch { /* defaults */ }
-  sentHold = '?'; me?.dispose(); me = new Actor(skin); scene.add(me.root); cam.clearViewOffset(); buildFar(); S.plots.forEach((_, k) => flag(k)); for (const k of near.keys()) dirty.add(k); stream(400); started = true; borders(true); $('#title').hidden = true; $('#hud').hidden = false; startBar(); hud(); canvas.focus(); yaw = 0; pitch = .32;
+  sentHold = '?'; me?.dispose(); me = new Actor(skin); scene.add(me.root); cam.clearViewOffset(); buildFar(); S.plots.forEach((_, k) => flag(k)); stream(400); started = true; since = performance.now(); borders(true); $('#title').hidden = true; $('#hud').hidden = false; startBar(); hud(); canvas.focus(); yaw = 0; pitch = .32;
 }
 $('#seemap').onclick = async () => { const d = SERVER ? await peekOnline(SERVER).catch(() => null) : peekSolo(); if (SERVER && !d) toast('Could not load the live map.', true); if (d) { S.world = new World(d.open); S.plots = new Map(d.plots.map((l: any) => [l.id, l])); } openLand(); };
 $('#start').onsubmit = e => { e.preventDefault(); enter(true); }; $('#playonline').onclick = () => enter(false);
 $('#wallet').onclick = async () => { try { const w = await wallet(); const proof = await w!.login(SERVER); enter(false, { proof }); } catch (e: any) { $('#mode').textContent = e?.message || 'Wallet sign-in was cancelled.'; } };
 (async () => {
-  let n = 0; await loadModels(() => { play.textContent = `Loading the world… ${Math.round(++n / 7 * 90)}%`; }); sky = new Sky(scene, touch ? 1024 : 2048); photograph(R3); marks = new Landmarks(scene, () => S.world.open); buildFar();
+  let n = 0; await loadModels(() => { play.textContent = `Loading the world… ${Math.round(++n / 7 * 90)}%`; }); sky = new Sky(scene, L().shadow); sky.shadows(L().shadow, L().half); photograph(R3); marks = new Landmarks(scene, () => S.world.open, touch); hire(); shareWorld(); buildFar();
   for (const b of BUILDINGS) { const o = prop(b.m, b.s); o.position.set(b.x, GROUND, b.z); o.rotation.y = b.r; scene.add(o); if (b.label) { const v = new THREE.Vector3(b.x, GROUND + b.h + 3.2, b.z); label(b.label, 't', () => v, 70); } }
   for (const [m, x, z, s, r] of [['barrel', 5.5, -15.5, 6, 0], ['barrel', 4.4, -16.2, 6, 1], ['crate_A_big', -4.5, -15.5, 6, .4], ['sack', -4, -14, 7, 0], ['wheelbarrow', 19.5, 24, 5, .7], ['weaponrack', 15.8, -15.4, 6, -.5], ['resource_lumber', -31, 3, 6, .3], ['tent', -27, -22, 9, .9], ['flag_red', 2.6, -13.2, 12, 0], ['flag_red', -2.6, -13.2, 12, 0]] as const) { const o = prop(m, s); o.position.set(x, GROUND, z); o.rotation.y = r; scene.add(o); }
   for (const i of ISLANDS) if (i.id) { const d = dockOf(i); const v = new THREE.Vector3(i.x, 58, i.z); label(i.name, 't', () => { if (!started || Math.hypot(S.pos.x - i.x, S.pos.z - i.z) < 125) return v.setY(-500); const t = i.name + (S.world.open.has(i.id) ? '' : ' (locked)'); return v.setY(58); void t; }, 420); for (const s of [-1, 1]) { const f = prop('flag_blue', 14); const h = i.side[0] === 'x'; f.position.set(d.x + (h ? 0 : s * 4), GROUND, d.z + (h ? s * 4 : 0)); scene.add(f); } }
-  stream(300); play.disabled = false; play.textContent = 'Play solo'; requestAnimationFrame(frame);
+  play.textContent = 'Drawing the islands…'; await readyTo(Math.min(5, L().view)); play.disabled = false; play.textContent = 'Play solo'; requestAnimationFrame(frame);
 })().catch(e => { play.textContent = 'Could not load'; $('#mode').textContent = 'This browser could not start the game: ' + (e?.message || e); });
-if (import.meta.env.DEV || __SINGLE__ || location.hostname === 'localhost') (window as any).__S = { S, step: (n: number, dt = 1 / 30) => { for (let i = 0; i < n; i++) step(dt, last += dt * 1000); R3.render(scene, cam); }, look: (y: number, p: number) => { yaw = y; pitch = p; }, keys, aim: () => aim, mobs, info: R3.info, on };
+if (import.meta.env.DEV || __SINGLE__ || location.hostname === 'localhost') (window as any).__S = { S, step: (n: number, dt = 1 / 30) => { for (let i = 0; i < n; i++) step(dt, last += dt * 1000); R3.render(scene, cam); }, look: (y: number, p: number) => { yaw = y; pitch = p; }, keys, aim: () => aim, mobs, info: R3.info, on, level: (n: number) => setLevel(n), full: () => [full, crew.length, near.size, R3.getPixelRatio()], ready: readyTo };

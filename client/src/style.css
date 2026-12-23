@@ -58,6 +58,7 @@ h1{font:400 58px/1 var(--disp);margin:0;color:var(--coral);letter-spacing:.01em}
 .stat{display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-bottom:2px dotted var(--line)}.stat b{text-align:right;font-weight:600}.meter{height:13px;border-radius:13px;background:#cfe3e2;overflow:hidden;margin:6px 0}.meter i{display:block;height:100%;border-radius:13px;background:var(--sun)}
 #hurt{position:fixed;inset:0;pointer-events:none;box-shadow:inset 0 0 130px #ff4a33;opacity:0;transition:opacity .4s;z-index:6}
 .bagopen #bar,.bagopen #held{visibility:hidden}
+#fly{position:fixed;inset:0;z-index:7;background:#bfeaf4;color:var(--ink);display:grid;place-items:center;font:400 34px/1.2 var(--disp);opacity:0;pointer-events:none;transition:opacity .35s}#fly.on{opacity:1;transition:opacity .05s}
 /* land map */
 #land{position:fixed;inset:0;z-index:30;background:var(--bg);display:flex;flex-direction:column}
 #ltop{display:flex;gap:10px 14px;align-items:center;padding:11px 16px;flex-wrap:wrap}#ltop h1{font-size:28px;color:var(--ink)}#lsearch{width:240px}#lfilters{display:flex;gap:6px;flex:1;flex-wrap:wrap;align-items:center}#lfilters button{padding:8px 15px}#lfilters button[aria-pressed=true]{background:var(--ink);color:#fff}#lfilters .gap{width:10px}#lfilters .key{display:flex;gap:8px;align-items:center}#lfilters .key[aria-pressed=false]{opacity:.55}

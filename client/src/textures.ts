@@ -1,7 +1,7 @@
 // Original block textures, painted in code from one shared palette.
 import * as THREE from 'three';
 import { BLOCKS } from '../../shared/blocks.ts';
-const S = 64; // shapes below use a 32-unit grid
+const S = 128; // shapes below use a 32-unit grid
 export const layerOf: { top: number; side: number; bottom: number }[] = [];
 const rnd = (() => { let s = 7; return () => (s = (s * 16807) % 2147483647) / 2147483647; })();
 type C = CanvasRenderingContext2D;
@@ -35,12 +35,29 @@ function paint(g: C, style: string, face: 'top' | 'side' | 'bottom', top: number
   }
 }
 export function blockTexture() {
-  const imgs: Uint8ClampedArray[] = []; const cv = document.createElement('canvas'); cv.width = cv.height = S; const g = cv.getContext('2d', { willReadFrequently: true })!; g.scale(2, 2);
+  const imgs: Uint8ClampedArray[] = []; const cv = document.createElement('canvas'); cv.width = cv.height = S; const g = cv.getContext('2d', { willReadFrequently: true })!; g.scale(S / 32, S / 32);
   for (const b of BLOCKS) {
     const L: number[] = []; for (const f of ['top', 'side', 'bottom'] as const) { g.clearRect(0, 0, 32, 32); if (b.style !== 'none') paint(g, b.style, f, b.top, b.side); L.push(imgs.length); imgs.push(g.getImageData(0, 0, S, S).data); }
     layerOf[b.id] = { top: L[0], side: L[1], bottom: L[2] };
   }
   const data = new Uint8Array(S * S * 4 * imgs.length); imgs.forEach((d, i) => data.set(d, i * S * S * 4));
-  const t = new THREE.DataArrayTexture(data, S, S, imgs.length); t.format = THREE.RGBAFormat; t.colorSpace = THREE.SRGBColorSpace; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8; t.needsUpdate = true;
+  const t = new THREE.DataArrayTexture(data, S, S, imgs.length); t.format = THREE.RGBAFormat; t.colorSpace = THREE.SRGBColorSpace; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 16; t.needsUpdate = true;
   return t;
+}
+
+// Fine surface detail for the smooth ground: six seamless tiles, mid-grey meaning "leave the colour alone".
+// 0 grass, 1 grain (sand, snow, ash), 2 leaves, 3 pebbles, 4 rock, 5 bark
+export function detailTexture(N: number) {
+  const data = new Uint8Array(N * N * 4 * 6), c = document.createElement('canvas'); c.width = c.height = N; const g = c.getContext('2d', { willReadFrequently: true })!; let s = 11; const R = () => (s = (s * 48271) % 2147483647) / 2147483647, u = N / 512;
+  const wrap = (x: number, y: number, r: number, f: () => void) => { for (const a of x < r ? [0, 512] : x > 512 - r ? [0, -512] : [0]) for (const b of y < r ? [0, 512] : y > 512 - r ? [0, -512] : [0]) { g.save(); g.translate(x + a, y + b); f(); g.restore(); } }; const col = (l: number, w = 0) => `rgb(${l + w | 0},${l + w * .5 | 0},${l - w | 0})`;
+  const draw = [
+    () => { g.fillStyle = col(112); g.fillRect(0, 0, 512, 512); for (let i = 0; i < 5200; i++) { const k = i / 5200, l = 74 + k * 62 + R() * 44, h = 13 + R() * 21, w = 1.5 + R() * 1.9, a = (R() - .5) * 2.1, b = (R() - .5) * 11, t = (R() - .3) * 16; wrap(R() * 512, R() * 512, 40, () => { g.rotate(a); g.fillStyle = col(l, t); g.beginPath(); g.moveTo(-w, 0); g.quadraticCurveTo(-w + b * .4, -h * .6, b, -h); g.quadraticCurveTo(w + b * .4, -h * .6, w, 0); g.fill(); }); } },
+    () => { g.fillStyle = col(127); g.fillRect(0, 0, 512, 512); for (let i = 0; i < 9000; i++) { const l = 104 + R() * 48, r = .6 + R() * 1.7; wrap(R() * 512, R() * 512, 4, () => { g.fillStyle = col(l); g.beginPath(); g.arc(0, 0, r, 0, 7); g.fill(); }); } for (let i = 0; i < 90; i++) { const w = 30 + R() * 60, y = (R() - .5) * 9; wrap(R() * 512, R() * 512, 100, () => { g.lineWidth = 2.2; g.lineCap = 'round'; g.strokeStyle = 'rgba(150,150,150,.6)'; g.beginPath(); g.moveTo(-w / 2, 0); g.quadraticCurveTo(0, y, w / 2, 0); g.stroke(); g.strokeStyle = 'rgba(98,98,98,.5)'; g.beginPath(); g.moveTo(-w / 2, 2.4); g.quadraticCurveTo(0, y + 2.4, w / 2, 2.4); g.stroke(); }); } },
+    () => { g.fillStyle = col(78); g.fillRect(0, 0, 512, 512); for (let i = 0; i < 2300; i++) { const k = i / 2300, l = 82 + k * 58 + R() * 30, a = R() * 6.283, h = 13 + R() * 9, t = (R() - .35) * 14; wrap(R() * 512, R() * 512, 34, () => { g.rotate(a); g.fillStyle = 'rgba(40,40,46,.35)'; g.beginPath(); g.moveTo(1.5, 3); g.quadraticCurveTo(h * .6, -h * .35 + 3, h * 1.3, 3); g.quadraticCurveTo(h * .6, h * .5 + 3, 1.5, 3); g.fill(); g.fillStyle = col(l, t); g.beginPath(); g.moveTo(0, 0); g.quadraticCurveTo(h * .55, -h * .5, h * 1.3, 0); g.quadraticCurveTo(h * .55, h * .5, 0, 0); g.fill(); g.strokeStyle = `rgba(255,255,255,.17)`; g.lineWidth = 1; g.beginPath(); g.moveTo(1, 0); g.lineTo(h * 1.05, 0); g.stroke(); }); } },
+    () => { g.fillStyle = col(116); g.fillRect(0, 0, 512, 512); for (let i = 0; i < 5000; i++) { const l = 94 + R() * 46, r = .8 + R() * 1.8; wrap(R() * 512, R() * 512, 4, () => { g.fillStyle = col(l); g.beginPath(); g.arc(0, 0, r, 0, 7); g.fill(); }); } for (let i = 0; i < 620; i++) { const l = 112 + R() * 44, r = 3 + Math.pow(R(), 2.4) * 13, a = R() * 3.14, q = .62 + R() * .3; wrap(R() * 512, R() * 512, 24, () => { g.rotate(a); g.fillStyle = 'rgba(56,50,60,.42)'; g.beginPath(); g.ellipse(1, 2, r + .8, r * q + .8, 0, 0, 7); g.fill(); g.fillStyle = col(l, 3); g.beginPath(); g.ellipse(0, 0, r, r * q, 0, 0, 7); g.fill(); g.fillStyle = 'rgba(255,255,255,.2)'; g.beginPath(); g.ellipse(-r * .2, -r * q * .3, r * .5, r * q * .32, 0, 0, 7); g.fill(); }); } },
+    () => { g.fillStyle = col(118); g.fillRect(0, 0, 512, 512); for (let i = 0; i < 520; i++) { const l = 96 + R() * 58, r = 14 + R() * 34, n = 5 + Math.floor(R() * 3), v = Array.from({ length: n }, (_, k) => [Math.cos((k + R() * .5) / n * 6.283) * r * 1.35, Math.sin((k + R() * .5) / n * 6.283) * r * .62]); wrap(R() * 512, R() * 512, 70, () => { const p = () => { g.beginPath(); v.forEach(([x, y], k) => k ? g.lineTo(x, y) : g.moveTo(x, y)); g.closePath(); }; g.fillStyle = 'rgba(48,42,62,.5)'; g.save(); g.translate(1, 2.6); p(); g.fill(); g.restore(); g.fillStyle = col(l); p(); g.fill(); g.strokeStyle = 'rgba(255,255,255,.2)'; g.lineWidth = 1.5; g.beginPath(); g.moveTo(...v[Math.floor(n / 2)] as [number, number]); for (let k = Math.floor(n / 2) + 1; k < n; k++) g.lineTo(...v[k] as [number, number]); g.stroke(); }); } },
+    () => { g.fillStyle = col(112); g.fillRect(0, 0, 512, 512); for (let i = 0; i < 620; i++) { const l = 78 + R() * 78, h = 60 + R() * 130, w = 2 + R() * 5, b = (R() - .5) * 16; wrap(R() * 512, R() * 512, 200, () => { g.strokeStyle = col(l); g.lineWidth = w; g.lineCap = 'round'; g.beginPath(); g.moveTo(0, -h / 2); g.bezierCurveTo(b, -h / 5, -b, h / 5, 0, h / 2); g.stroke(); }); } },
+  ];
+  draw.forEach((f, i) => { g.setTransform(u, 0, 0, u, 0, 0); f(); data.set(g.getImageData(0, 0, N, N).data, i * N * N * 4); });
+  const t = new THREE.DataArrayTexture(data, N, N, 6); t.format = THREE.RGBAFormat; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 16; t.needsUpdate = true; return t;
 }
