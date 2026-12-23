@@ -1,0 +1,1 @@
+{ "compilerOptions": { "target": "ES2022", "module": "ESNext", "moduleResolution": "bundler", "strict": true, "noImplicitAny": false, "allowImportingTsExtensions": true, "noEmit": true, "skipLibCheck": true, "erasableSyntaxOnly": true, "lib": ["ES2022", "DOM", "DOM.Iterable"], "types": ["node", "vite/client"] }, "include": ["shared", "client/src", "server", "tools", "tests"] }

@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Cubium</title>
+<meta name="claude:search" content="A blocky 3D sandbox game on floating islands. Players farm crops, gather, craft, fight skeletons, claim plots of land and build on them. Bright voxel world with a third-person camera, similar in spirit to a building and farming MMO.">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%2386c267' d='M1 4h14v4H1z'/%3E%3Cpath fill='%239a6b45' d='M2 8h12v3H2zM5 11h6v3H5z'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="./src/style.css">
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="labels"></div>
+<section id="title">
+  <form id="start">
+    <h1>Cubium</h1>
+    <p id="tag">Farm floating islands, claim your land and build on it.</p>
+    <label for="name">Name</label>
+    <input id="name" maxlength="16" autocomplete="off" placeholder="Pick a name">
+    <div id="skins" role="radiogroup" aria-label="Character"></div>
+    <button class="big" id="play" type="submit" disabled>Loading the world…</button>
+    <div id="onl"><button type="button" id="playonline" class="alt">Play online</button><button type="button" id="wallet" class="alt">Sign in with wallet</button></div>
+    <button type="button" id="seemap" class="alt">See the land map</button>
+    <p id="mode"></p>
+  </form>
+</section>
+<div id="hud" hidden>
+  <div id="tl"><div id="who"><b id="lv"></b><div class="bars"><i id="hp"><s></s><em></em></i><i id="en"><s></s><em></em></i></div></div><div id="gold"><span class="coin"></span><b></b></div></div>
+  <div id="tr"><div id="clock"></div><div id="place"></div></div>
+  <nav id="menu"></nav>
+  <div id="goal"></div>
+  <div id="cross"></div><div id="prompt"></div><div id="prog"><i></i></div>
+  <div id="toasts" role="status"></div>
+  <div id="chat"><div id="log"></div><input id="say" maxlength="160" placeholder="Press Enter to chat" autocomplete="off"></div>
+  <div id="bar"></div>
+  <div id="touch"><div id="stick"><i></i></div><div id="btns"><button data-a="use">Use</button><button data-a="hit">Hit</button><button data-a="jump">Jump</button></div></div>
+</div>
+<div id="panel" hidden role="dialog" aria-modal="true"><div class="box"><header><h2></h2><button class="x" aria-label="Close">×</button></header><div class="body"></div></div></div>
+<div id="hurt"></div>
+<div id="land" hidden role="dialog" aria-modal="true" aria-label="World land map"></div>
+<script type="module" src="./src/main.ts"></script>
+</body>
+</html>

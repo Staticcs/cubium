@@ -1,0 +1,39 @@
+{
+  "name": "cubium",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "dev": "vite client --host",
+    "server": "node server/index.ts",
+    "build": "vite build client",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.ts",
+    "simulate": "node tools/simulate.ts",
+    "build:single": "SINGLE=1 vite build client"
+  },
+  "dependencies": {
+    "@fontsource-variable/fredoka": "^5.3.1",
+    "@solana/spl-token": "^0.4.15",
+    "@solana/web3.js": "^1.99.0",
+    "bs58": "^6.0.0",
+    "buffer": "^6.0.3",
+    "three": "^0.180.0",
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "@gltf-transform/core": "^4.5.1",
+    "@gltf-transform/extensions": "^4.5.1",
+    "@gltf-transform/functions": "^4.5.1",
+    "@types/node": "^26.6.12",
+    "@types/three": "^0.180.0",
+    "@types/ws": "^8.18.2",
+    "litesvm": "^0.3.3",
+    "playwright": "^1.66.1",
+    "sharp": "^0.35.6",
+    "typescript": "5.9",
+    "vite": "^8.4.5"
+  }
+}

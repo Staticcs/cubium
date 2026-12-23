@@ -1,0 +1,230 @@
+import './style.css';
+import * as THREE from 'three';
+import { World, ISLANDS, BUILDINGS, CS, H, GROUND, plotAt, plotRect, plotIsland, islandAt, dockOf, isDeep, tierOf } from '../../shared/world.ts';
+import { BLOCKS, BY, ID, SOLID, itemName } from '../../shared/blocks.ts';
+import { CFG, CROPS, TOOLS, type Cfg } from '../../shared/config.ts';
+import type { Plot, Bed, Listing } from '../../shared/game.ts';
+import { blockTexture } from './textures.ts';
+import { meshChunk, meshFar, blockMaterial } from './mesher.ts';
+import { solo, online, peekSolo, peekOnline, store, type Net } from './net.ts';
+import { Actor, loadModels, prop, SKINS } from './actors.ts';
+import { Sky } from './sky.ts';
+import { startAudio, sfx, toggleMute, setNight } from './audio.ts';
+import { setHeldMaterial } from './held.ts';
+import { openLand, landBlock } from './map.ts';
+import { $, el, setIcons, initUI, show, close, panelOpen, refresh, hud, toast, chat } from './ui.ts';
+declare const __SINGLE__: boolean;
+
+const touch = matchMedia('(pointer:coarse)').matches; if (touch) document.body.classList.add('touch');
+const canvas = $('#view') as HTMLCanvasElement;
+const R3 = new THREE.WebGLRenderer({ canvas, antialias: !touch, powerPreference: 'high-performance' });
+R3.shadowMap.enabled = true; R3.shadowMap.type = THREE.PCFSoftShadowMap; R3.toneMapping = THREE.NoToneMapping;
+const scene = new THREE.Scene(), cam = new THREE.PerspectiveCamera(62, 1, .1, 1600);
+let dpr = Math.min(devicePixelRatio, touch ? 1.5 : 2);
+function size() { R3.setPixelRatio(dpr); R3.setSize(innerWidth, innerHeight, false); cam.aspect = innerWidth / innerHeight; cam.updateProjectionMatrix(); } addEventListener('resize', size); size();
+let VIEW = touch ? 4 : 6; // chunks drawn in full detail
+
+// ---------- shared state, read by the UI
+let net: Net | null = null, offset = 0;
+export const S = {
+  you: null as any, cfg: CFG as Cfg, world: new World(), plots: new Map<number, Plot & { active: boolean }>(), beds: new Map<string, Bed>(), market: new Map<number, Listing>(), eco: {} as any, claimMode: 'gold', solo: true, touch, fee: undefined as number | undefined,
+  pos: { x: .5, y: 32, z: 11.5, ry: Math.PI }, slot: 0, hot: ['tool', 'wheat_seed', 'bed', 'planks', 'cobble', '', '', '', ''] as string[], did: {} as Record<string, boolean>,
+  now: () => Date.now() + offset, send: (m: any) => net?.send(m), myPlots: () => [...S.plots.values()].filter(l => l.owner === S.you?.id),
+  mark(k: string) { if (!S.did[k]) { S.did[k] = true; store.set('skyclaim.did', JSON.stringify(S.did)); hud(); } }, saveHot() { store.set('skyclaim.hot', JSON.stringify(S.hot)); }, onSlot() { /* set below */ }, onPanel(o: boolean) { keys.clear(); acting = false; if (!o) canvas.focus(); },
+  guide(p: number) { goal = p; toast('Follow the arrow to your plot.'); }, reset() { net?.reset?.(); store.del('skyclaim.did'); store.del('skyclaim.hot'); location.reload(); },
+  async buyLand(p: number) { const w = await wallet(); if (w) w.buy(p, S).catch((e: any) => toast(e?.message || 'The purchase was cancelled.', true)); },
+};
+export type State = typeof S;
+async function wallet() { if (__SINGLE__) return null; return import('./wallet.ts'); }
+let goal: number | null = null;
+
+// ---------- world rendering
+const { tex, icons } = blockTexture(); setIcons(icons);
+const mSolid = blockMaterial(tex), mClear = blockMaterial(tex, true); setHeldMaterial(mSolid);
+type Ch = { cx: number; cz: number; a?: THREE.Mesh; b?: THREE.Mesh }; const near = new Map<number, Ch>(); const dirty = new Set<number>(); let far: THREE.Mesh | null = null;
+const farU = { c: { value: new THREE.Vector2() }, r: { value: 0 } }; const farMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+farMat.onBeforeCompile = s => { s.uniforms.uC = farU.c; s.uniforms.uR = farU.r; s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vW;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvW=position-normal*.5;'); s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vW;uniform vec2 uC;uniform float uR;').replace('#include <map_fragment>', 'vec2 q=abs(floor(vW.xz/16.)-uC); if(max(q.x,q.y)<=uR) discard;'); };
+function buildFar() { const g = meshFar(S.world); if (far) { far.geometry.dispose(); far.geometry = g; } else { far = new THREE.Mesh(g, farMat); far.frustumCulled = false; scene.add(far); } }
+function remesh(k: number) { const c = near.get(k); if (!c) return; for (const m of [c.a, c.b]) if (m) { scene.remove(m); m.geometry.dispose(); } const g = meshChunk(S.world, c.cx, c.cz); c.a = c.b = undefined; if (g.solid) { c.a = new THREE.Mesh(g.solid, mSolid); c.a.castShadow = c.a.receiveShadow = true; scene.add(c.a); } if (g.clear) { c.b = new THREE.Mesh(g.clear, mClear); c.b.receiveShadow = true; c.b.renderOrder = 2; scene.add(c.b); } }
+function stream(budget: number) {
+  const px = Math.floor(S.pos.x) >> 4, pz = Math.floor(S.pos.z) >> 4; const end = performance.now() + budget;
+  for (const k of dirty) { dirty.delete(k); remesh(k); }
+  for (const [k, c] of near) if (Math.max(Math.abs(c.cx - px), Math.abs(c.cz - pz)) > VIEW + 1) { for (const m of [c.a, c.b]) if (m) { scene.remove(m); m.geometry.dispose(); } near.delete(k); }
+  let full = VIEW; outer: for (let r = 0; r <= VIEW; r++) for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) { if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue; const cx = px + dx, cz = pz + dz, k = World.key(cx, cz); if (near.has(k)) continue; if (performance.now() > end) { full = r - 1; break outer; } near.set(k, { cx, cz }); remesh(k); }
+  farU.c.value.set(px, pz); farU.r.value = full; return full >= VIEW;
+}
+function blockChanged(x: number, z: number) { for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) { const k = World.key((x + i) >> 4, (z + j) >> 4); if (near.has(k)) dirty.add(k); } }
+
+// ---------- crops
+const cropGeo = (() => { const mk = (parts: [number, number, number, number, number, number][]) => { const g: THREE.BufferGeometry[] = parts.map(([w, h, d, x, y, z]) => new THREE.BoxGeometry(w, h, d).translate(x, y, z)); const p: number[] = [], n: number[] = [], ix: number[] = []; for (const a of g) { const b = p.length / 3; p.push(...a.attributes.position.array as any); n.push(...a.attributes.normal.array as any); ix.push(...Array.from(a.index!.array).map(i => i + b)); } const o = new THREE.BufferGeometry(); o.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); o.setAttribute('normal', new THREE.Float32BufferAttribute(n, 3)); o.setIndex(ix); return o; }; const at = [[-.25, -.22], [.24, -.26], [-.2, .25], [.26, .22]];
+  return { stalk: mk(at.flatMap(([x, z]) => [[.09, .62, .09, x, .31, z], [.26, .07, .07, x, .3, z], [.07, .07, .26, x, .18, z]] as any)), wheat: mk(at.map(([x, z]) => [.19, .4, .19, x, .74, z] as any)), fruit: mk(at.flatMap(([x, z]) => [[.27, .25, .27, x, .56, z], [.08, .1, .08, x, .74, z]] as any)) }; })();
+const CAP = 1500; const im = (g: THREE.BufferGeometry, em = 0) => { const m = new THREE.InstancedMesh(g, new THREE.MeshLambertMaterial({ emissive: em }), CAP); m.castShadow = true; m.count = 0; m.frustumCulled = false; m.setColorAt(0, new THREE.Color()); scene.add(m); return m; };
+const iS = im(cropGeo.stalk), iW = im(cropGeo.wheat), iF = im(cropGeo.fruit), iD = im(new THREE.OctahedronGeometry(.13), 0x2a6fc0), iR = im(new THREE.OctahedronGeometry(.12), 0xffb300); iD.castShadow = iR.castShadow = false; let bedList: { x: number; y: number; z: number; b: Bed }[] = [];
+const rebed = () => { bedList = [...S.beds].filter(e => e[1].crop).map(([k, b]) => { const [x, y, z] = k.split(',').map(Number); return { x, y, z, b }; }); };
+const m4 = new THREE.Matrix4(), v3 = new THREE.Vector3(), q4 = new THREE.Quaternion(), s3 = new THREE.Vector3(), cc = new THREE.Color();
+function drawCrops(t: number) {
+  let s = 0, w = 0, f = 0, d = 0, r = 0; const n = S.now(); for (const { x, y, z, b } of bedList) { if (Math.abs(x - S.pos.x) > 90 || Math.abs(z - S.pos.z) > 90 || s >= CAP - 1) continue; const C = CROPS[b.crop!]; const g = b.water ? Math.min(1, 1 - (b.ready! - n) / S.cfg.growMs) : 0; const k = .18 + .82 * g; q4.setFromAxisAngle(v3.set(0, 1, 0), ((x * 7 + z * 13) % 4) * 1.57); v3.set(x + .5, y + 1, z + .5); m4.compose(v3, q4, s3.set(.7 + .3 * g, k, .7 + .3 * g)); iS.setMatrixAt(s, m4); iS.setColorAt(s++, cc.setHex(C.color2));
+    if (g > .55) { const h = b.crop === 'wheat' ? iW : iF, i = b.crop === 'wheat' ? w++ : f++; h.setMatrixAt(i, m4); h.setColorAt(i, cc.setHex(C.color).lerp(new THREE.Color(0xb9d97a), 1 - (g - .55) / .45)); }
+    if (!b.water || g >= 1) { q4.setFromAxisAngle(v3.set(0, 1, 0), t * 2); m4.compose(v3.set(x + .5, y + (b.water ? 2.25 : 1.75) + Math.sin(t * 3 + x) * .07, z + .5), q4, s3.set(1, 1.35, 1)); const h = b.water ? iR : iD, i = b.water ? r++ : d++; h.setMatrixAt(i, m4); h.setColorAt(i, cc.setHex(b.water ? 0xffd34d : 0x5fb4ff)); } }
+  for (const [m, c] of [[iS, s], [iW, w], [iF, f], [iD, d], [iR, r]] as const) { m.count = c; if (c) { m.instanceMatrix.needsUpdate = true; m.instanceColor!.needsUpdate = true; } }
+}
+// ---------- plot borders and flags
+const lines = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: .95 })); lines.frustumCulled = false; scene.add(lines); const flags = new Map<number, THREE.Object3D>(); let borderAt = '';
+const wallGeo = new THREE.BufferGeometry(); const wall = new THREE.Mesh(wallGeo, new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, uniforms: { c: { value: new THREE.Color() } }, vertexShader: 'varying float h;void main(){h=position.y-32.;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}', fragmentShader: 'varying float h;uniform vec3 c;void main(){gl_FragColor=vec4(c,.42*pow(max(0.,1.-h/2.2),1.6));}' })); wall.frustumCulled = false; scene.add(wall);
+function borders(force = false) {
+  const here = plotAt(S.pos.x, S.pos.z); const k = `${Math.round(S.pos.x / 8)},${Math.round(S.pos.z / 8)},${here},${goal}`; if (k === borderAt && !force) return; borderAt = k; const p: number[] = [], c: number[] = []; const isl = islandAt(Math.floor(S.pos.x), Math.floor(S.pos.z))?.is; wall.visible = false;
+  if (isl?.kind === 'land') for (let n = 0; n < 100; n++) { const id = isl.id * 100 + n, r = plotRect(id); if (Math.hypot(r.x + 8 - S.pos.x, r.z + 8 - S.pos.z) > 62) continue; const l = S.plots.get(id); cc.setHex(id === goal ? 0xff7a2f : l ? l.color : 0xffffff); const y = GROUND + .06, q = [[r.x, r.z], [r.x2, r.z], [r.x2, r.z2], [r.x, r.z2]]; for (let i = 0; i < 4; i++) { const a = q[i], b = q[(i + 1) % 4]; p.push(a[0], y, a[1], b[0], y, b[1]); c.push(cc.r, cc.g, cc.b, cc.r, cc.g, cc.b); }
+    if (id === (here ?? goal)) { const w: number[] = []; for (let i = 0; i < 4; i++) { const a = q[i], b = q[(i + 1) % 4]; w.push(a[0], 32, a[1], b[0], 32, b[1], b[0], 34.2, b[1], a[0], 32, a[1], b[0], 34.2, b[1], a[0], 34.2, a[1]); } wallGeo.setAttribute('position', new THREE.Float32BufferAttribute(w, 3)); (wall.material as THREE.ShaderMaterial).uniforms.c.value.copy(l ? cc : new THREE.Color(0xffd34d)); wall.visible = true; } }
+  lines.geometry.dispose(); lines.geometry = new THREE.BufferGeometry(); lines.geometry.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); lines.geometry.setAttribute('color', new THREE.Float32BufferAttribute(c, 3)); lines.visible = p.length > 0;
+}
+function flag(id: number) { flags.get(id)?.removeFromParent(); flags.delete(id); const l = S.plots.get(id); if (!l) return; const r = plotRect(id), o = prop('flag_blue', 9); o.position.set(r.x - .4, GROUND, r.z - .4); o.rotation.y = .6; o.traverse((m: any) => { if (m.isMesh) { m.material = m.material.clone(); m.material.color.setHex(l.color).lerp(new THREE.Color(0xffffff), .35); } }); scene.add(o); flags.set(id, o); }
+
+// ---------- labels
+type Lab = { e: HTMLElement; p: () => THREE.Vector3 | null; max: number; until?: number }; const labs = new Set<Lab>(); const lv = new THREE.Vector3();
+function label(text: string, cls: string, p: Lab['p'], max: number, until?: number) { const e = el('div', { cls }, text); $('#labels').append(e); const l = { e, p, max, until }; labs.add(l); return l; }
+function drawLabels() { const n = performance.now(); for (const l of labs) { const p = l.p(); if (!p || (l.until && n > l.until)) { l.e.remove(); labs.delete(l); continue; } const d = p.distanceTo(cam.position); lv.copy(p).project(cam); if (d > l.max || lv.z > 1 || Math.abs(lv.x) > 1.1 || Math.abs(lv.y) > 1.1) { l.e.style.display = 'none'; continue; } l.e.style.display = ''; l.e.style.transform = `translate(${((lv.x + 1) / 2 * innerWidth).toFixed(1)}px,${((1 - lv.y) / 2 * innerHeight).toFixed(1)}px) translate(-50%,-100%)`; } }
+const floatText = (t: string, x: number, y: number, z: number) => { const b = performance.now(), v = new THREE.Vector3(); label(t, 'f', () => v.set(x, y + (performance.now() - b) / 700, z), 40, b + 1100); };
+
+// ---------- particles
+const PN = 260, puff = new THREE.InstancedMesh(new THREE.BoxGeometry(.13, .13, .13), new THREE.MeshLambertMaterial(), PN); puff.frustumCulled = false; puff.setColorAt(0, cc); scene.add(puff); const ps = Array.from({ length: PN }, () => ({ x: 0, y: -99, z: 0, vx: 0, vy: 0, vz: 0, t: 0 })); let pi = 0;
+function burst(x: number, y: number, z: number, col: number, n = 14, sp = 3) { for (let i = 0; i < n; i++) { const p = ps[pi]; p.x = x + (Math.random() - .5) * .7; p.y = y + (Math.random() - .5) * .7; p.z = z + (Math.random() - .5) * .7; p.vx = (Math.random() - .5) * sp; p.vy = Math.random() * sp; p.vz = (Math.random() - .5) * sp; p.t = .5 + Math.random() * .4; puff.setColorAt(pi, cc.setHex(col)); pi = (pi + 1) % PN; } puff.instanceColor!.needsUpdate = true; }
+function drawPuffs(dt: number) { for (let i = 0; i < PN; i++) { const p = ps[i]; if (p.t > 0) { p.t -= dt; p.vy -= 12 * dt; p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt; } const s = Math.max(0, Math.min(1, p.t * 3)); m4.makeScale(s, s, s).setPosition(p.x, p.y, p.z); puff.setMatrixAt(i, m4); } puff.instanceMatrix.needsUpdate = true; }
+
+// ---------- messages from the game
+const others = new Map<string, Actor>(), mobs = new Map<number, Actor & { t?: number }>(); let me: Actor, sky: Sky, skin = 0;
+function on(m: any) {
+  switch (m.t) {
+    case 'init': { S.you = m.you; S.cfg = m.cfg; S.claimMode = m.claimMode; offset = m.now - Date.now(); S.world = new World(m.open); for (const [k, e] of m.edits) { const mm = new Map<number, number>(); for (let i = 0; i < e.length; i += 2) mm.set(e[i], e[i + 1]); S.world.edits.set(k, mm); } S.plots = new Map(m.plots.map((p: any) => [p.id, p])); S.beds = new Map(m.beds); S.market = new Map(m.market.map((l: any) => [l.id, l])); S.eco = m.eco; for (const o of others.values()) o.dispose(); others.clear(); for (const k of near.keys()) dirty.add(k); if (started) { buildFar(); [...flags.keys()].forEach(flag); S.plots.forEach((_, k) => flag(k)); borders(true); } rebed(); refresh(); break; }
+    case 'you': S.you = m.you; refresh(); break; case 'hp': S.you.hp = m.hp; hud(); break;
+    case 'ouch': S.you.hp = m.hp; sfx('ouch'); me.flash = .2; $('#hurt').style.opacity = '.8'; setTimeout(() => $('#hurt').style.opacity = '0', 120); hud(); break;
+    case 'tp': S.pos.x = m.x; S.pos.y = m.y; S.pos.z = m.z; vel.set(0, 0, 0); break;
+    case 'b': { const was = S.world.get(m.x, m.y, m.z); if (was !== m.b) { if (m.b === 0 && !(mineAt && mineAt.x === m.x && mineAt.y === m.y && mineAt.z === m.z)) { /* someone else broke it */ } S.world.set(m.x, m.y, m.z, m.b); blockChanged(m.x, m.z); landBlock(m.x, m.z); } break; }
+    case 'bed': if (m.bed) S.beds.set(m.k, m.bed); else S.beds.delete(m.k); rebed(); break;
+    case 'plot': if (m.plot.owner) { S.plots.set(m.plot.id, m.plot); if (m.plot.id === goal) goal = null; } else S.plots.delete(m.plot.id); flag(m.plot.id); borders(true); refresh(); break;
+    case 'open': S.world.openIsland(m.id); buildFar(); for (const k of near.keys()) dirty.add(k); toast(ISLANDS[m.id].name + ' island is now open!'); refresh(); break;
+    case 'list': S.market.set(m.l.id, m.l); refresh(); break; case 'unlist': S.market.delete(m.id); refresh(); break; case 'eco': S.eco = m.eco; if (panelOpen() === 'orders') refresh(); break;
+    case 'toast': toast(m.m, m.bad); break; case 'chat': chat(m.n, m.m); break; case 'sfx': sfx(m.s); break;
+    case 'got': floatText(`+${m.n} ${itemName(m.k)}`, m.x + .5, m.y + 1.6, m.z + .5); if (CROPS[m.k]) { sfx('harvest'); burst(m.x + .5, m.y + 1.4, m.z + .5, CROPS[m.k].color, 16); S.mark('harvest'); } break;
+    case 'players': { const seen = new Set<string>(); for (const p of m.p) { if (p.id === S.you.id) continue; seen.add(p.id); let a = others.get(p.id); if (!a) { a = new Actor(p.skin); a.set(p.x, p.y, p.z, p.ry); scene.add(a.root); others.set(p.id, a); const A = a, v = new THREE.Vector3(); const l = label(`${p.name}  ${p.level}`, '', () => others.get(p.id) === A ? v.copy(A.root.position).setY(A.root.position.y + 2.35) : null, 45); a.label = l.e; } a.tx = p.x; a.ty = p.y; a.tz = p.z; a.tr = p.ry; a.hold(p.h, p.w); a.play(p.a); } for (const [id, a] of others) if (!seen.has(id)) { a.dispose(); others.delete(id); } break; }
+    case 'fee': S.fee = m.fee; break;
+    case 'quote': wallet().then(w => w?.onQuote(m)); break;
+    case 'gone': others.get(m.id)?.dispose(); others.delete(m.id); break; case 'swing': others.get(m.id)?.once('1H_Melee_Attack_Chop'); break;
+    case 'mobs': { const seen = new Set<number>(); for (const [id, t, x, y, z, ry, a, hp] of m.m) { seen.add(id); let o = mobs.get(id); if (!o) { o = new Actor(4 + t, t ? .92 : .74); o.set(x, y, z, ry); o.hp = hp; scene.add(o.root); mobs.set(id, o); burst(x, y + .3, z, 0x6b5a7e, 18); } o.tx = x; o.ty = y; o.tz = z; o.tr = ry; if (a === 'Hit_A') continue; if (a === '1H_Melee_Attack_Chop') { if (o.cur !== a) o.once(a, .7, 1.2); } else o.play(a, a === 'Running_A' ? 1.1 : 1); } for (const [id, o] of mobs) if (!seen.has(id)) { const p = o.root.position; burst(p.x, p.y + .3, p.z, 0xe8e2d2, 14); o.dispose(); mobs.delete(id); } break; }
+    case 'hit': { const o = mobs.get(m.id); if (o) { o.flash = .15; const p = o.root.position; floatText('-' + m.d, p.x, p.y + 2, p.z); burst(p.x, p.y + 1.1, p.z, 0xf4eedd, 7); sfx('hit'); } break; }
+  }
+}
+// ---------- input
+const keys = new Set<string>(); let yaw = Math.PI * .0, pitch = .3, dist = 6.5, locked = false, acting = false, useHeld = false; const mouse = { x: 0, y: 0, drag: false, moved: 0 }; const stick = { x: 0, y: 0 }; const zooms = [6.5, 9.5, 3.2];
+const typing = () => document.activeElement instanceof HTMLInputElement || document.activeElement instanceof HTMLSelectElement;
+addEventListener('keydown', e => {
+  if (!started) return; if (typing()) { if (e.key === 'Escape') (document.activeElement as HTMLElement).blur(); if (e.key === 'Enter' && document.activeElement === $('#say')) { const i = $('#say') as HTMLInputElement; if (i.value.trim()) S.send({ t: 'chat', m: i.value }); i.value = ''; i.blur(); } return; }
+  if (e.ctrlKey || e.metaKey || e.altKey) return; const k = e.code; if (e.key === 'Escape') { close(); return; } if (e.repeat) { if (k === 'Space') e.preventDefault(); return; }
+  const P: Record<string, string> = { KeyB: 'bag', KeyM: 'map', KeyK: 'market', KeyO: 'orders', KeyH: 'help' }; if (P[k]) return show(P[k]); if (panelOpen()) return; if (k === 'Enter') { e.preventDefault(); document.exitPointerLock?.(); $('#say').focus(); return; }
+  if (/^Digit[1-9]$/.test(k)) { S.slot = +k[5] - 1; hud(); } if (k === 'KeyE') useHeld = true, use(); if (k === 'KeyZ') { dist = zooms[(zooms.indexOf(dist) + 1) % 3]; } if (k === 'KeyN') toast(toggleMute() ? 'Sound off' : 'Sound on'); if (k === 'Space' || k.startsWith('Arrow')) e.preventDefault(); keys.add(k);
+});
+addEventListener('keyup', e => { keys.delete(e.code); if (e.code === 'KeyE') useHeld = false; }); addEventListener('blur', () => { keys.clear(); acting = false; useHeld = false; });
+canvas.tabIndex = 0; canvas.addEventListener('contextmenu', e => e.preventDefault()); document.addEventListener('pointerlockchange', () => { locked = document.pointerLockElement === canvas; });
+const look = (dx: number, dy: number, k = .0026) => { yaw -= dx * k; pitch = Math.max(-1.1, Math.min(1.35, pitch + dy * k)); };
+if (!touch) {
+  canvas.addEventListener('mousedown', e => { canvas.focus(); if (panelOpen()) return; if (!locked && !noLock) { try { const p: any = canvas.requestPointerLock(); p?.catch?.(() => { noLock = true; }); } catch { noLock = true; } } if (e.button === 0) { acting = true; act(true); } if (e.button === 2) { mouse.drag = true; mouse.moved = 0; if (locked) { useHeld = true; use(); } } });
+  addEventListener('mouseup', e => { if (e.button === 0) acting = false; if (e.button === 2) { if (mouse.drag && !locked && mouse.moved < 6) use(); mouse.drag = false; useHeld = false; } });
+  addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; if (locked) look(e.movementX, e.movementY); else if (mouse.drag) { mouse.moved += Math.abs(e.movementX) + Math.abs(e.movementY); look(e.movementX, e.movementY, .005); } });
+  canvas.addEventListener('wheel', e => { e.preventDefault(); S.slot = (S.slot + (e.deltaY > 0 ? 1 : 8)) % 9; hud(); }, { passive: false });
+} else {
+  const T = new Map<number, { x: number; y: number }>(); canvas.addEventListener('pointerdown', e => T.set(e.pointerId, { x: e.clientX, y: e.clientY })); canvas.addEventListener('pointermove', e => { const t = T.get(e.pointerId); if (!t) return; look(e.clientX - t.x, e.clientY - t.y, .0065); t.x = e.clientX; t.y = e.clientY; }); for (const k of ['pointerup', 'pointercancel']) canvas.addEventListener(k, (e: any) => T.delete(e.pointerId));
+  const st = $('#stick'), kn = $('#stick i'); const mv = (e: PointerEvent) => { const r = st.getBoundingClientRect(); let x = (e.clientX - r.left - 62) / 46, y = (e.clientY - r.top - 62) / 46; const l = Math.hypot(x, y); if (l > 1) { x /= l; y /= l; } stick.x = x; stick.y = y; kn.style.transform = `translate(${x * 37}px,${y * 37}px)`; }; st.addEventListener('pointerdown', e => { st.setPointerCapture(e.pointerId); mv(e); }); st.addEventListener('pointermove', e => { if (st.hasPointerCapture(e.pointerId)) mv(e); }); for (const k of ['pointerup', 'pointercancel']) st.addEventListener(k, () => { stick.x = stick.y = 0; kn.style.transform = ''; });
+  document.querySelectorAll<HTMLElement>('#btns button').forEach(b => { const a = b.dataset.a!; b.addEventListener('pointerdown', e => { e.preventDefault(); if (a === 'jump') keys.add('Space'); if (a === 'hit') { acting = true; act(true); } if (a === 'use') { useHeld = true; use(); } }); for (const k of ['pointerup', 'pointercancel', 'pointerleave']) b.addEventListener(k, () => { keys.delete('Space'); if (a === 'hit') acting = false; if (a === 'use') useHeld = false; }); });
+}
+let noLock = false;
+// ---------- picking: a ray from the camera, limited to what the character can reach
+type Hit = { x: number; y: number; z: number; b: number; nx: number; ny: number; nz: number }; let aim: Hit | null = null, aimMob: number | null = null, mineAt: (Hit & { t: number }) | null = null; const ro = new THREE.Vector3(), rd = new THREE.Vector3();
+function ray(max: number): Hit | null {
+  let x = Math.floor(ro.x), y = Math.floor(ro.y), z = Math.floor(ro.z); const sx = Math.sign(rd.x) || 1, sy = Math.sign(rd.y) || 1, sz = Math.sign(rd.z) || 1, ix = Math.abs(1 / rd.x), iy = Math.abs(1 / rd.y), iz = Math.abs(1 / rd.z); let tx = (sx > 0 ? x + 1 - ro.x : ro.x - x) * ix, ty = (sy > 0 ? y + 1 - ro.y : ro.y - y) * iy, tz = (sz > 0 ? z + 1 - ro.z : ro.z - z) * iz, n = [0, 0, 0], t = 0;
+  while (t < max) { const b = S.world.get(x, y, z); if (b && b !== ID.water && b !== ID.barrier && Math.hypot(x + .5 - S.pos.x, y + .5 - S.pos.y - 1, z + .5 - S.pos.z) <= S.cfg.reach - .3) return { x, y, z, b, nx: n[0], ny: n[1], nz: n[2] }; if (tx < ty && tx < tz) { x += sx; t = tx; tx += ix; n = [-sx, 0, 0]; } else if (ty < tz) { y += sy; t = ty; ty += iy; n = [0, -sy, 0]; } else { z += sz; t = tz; tz += iz; n = [0, 0, -sz]; } } return null;
+}
+const box = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(1.004, 1.004, 1.004)), new THREE.LineBasicMaterial({ color: 0x22304d })); box.visible = false; scene.add(box);
+const PROMPT = $('#prompt'), PROG = $('#prog'); const E = touch ? 'Use' : 'E';
+function pick() {
+  const mx = touch || locked || noLockCenter() ? 0 : mouse.x / innerWidth * 2 - 1, my = touch || locked || noLockCenter() ? 0 : 1 - mouse.y / innerHeight * 2; rd.set(mx, my, .5).unproject(cam).sub(cam.position).normalize(); ro.copy(cam.position).addScaledVector(rd, Math.max(0, cd - .5)); aim = ray(S.cfg.reach + 2); aimMob = null; let bd = 99;
+  for (const [id, o] of mobs) { if (o.cur === 'Death_A') continue; const p = o.root.position, d = Math.hypot(p.x - S.pos.x, p.y - S.pos.y, p.z - S.pos.z); if (d > 3.9) continue; const a = Math.atan2(p.x - S.pos.x, p.z - S.pos.z) - (yaw + Math.PI); const off = Math.abs(Math.atan2(Math.sin(a), Math.cos(a))); if (off < 1.1 && d < bd) { bd = d; aimMob = id; } }
+  box.visible = !!aim && aimMob === null; let txt = ''; if (aimMob !== null) txt = ''; else if (aim) { box.position.set(aim.x + .5, aim.y + .5, aim.z + .5); if (aim.b === ID.bed || aim.b === ID.pbed) { const b = S.beds.get(`${aim.x},${aim.y},${aim.z}`), pl = plotAt(aim.x, aim.z), held = S.hot[S.slot]; if (b?.crop) { const C = CROPS[b.crop].name, left = b.ready ? Math.ceil((b.ready - S.now()) / 1000) : 0; txt = !b.water ? `${E}: water ${C}` : left > 0 ? `${C} ready in ${left}s` : `${E}: harvest ${C}`; } else txt = held?.endsWith('_seed') ? `${E}: plant ${itemName(held).replace(' seeds', '')}` : pl === null || S.plots.get(pl)?.owner === S.you.id ? 'Select seeds to plant here' : 'Out of seeds'; } else if (aim.b === ID.forge) txt = `${E}: open crafting`; else if (aim.b === ID.stall) txt = `${E}: open the market`; }
+  if (!txt && aimMob === null) { const b = BUILDINGS.find(b => b.use && Math.hypot(b.x - S.pos.x, b.z - S.pos.z) < 8.5); if (b && !(aim && BY[S.hot[S.slot]]?.place && plotAt(aim.x, aim.z))) txt = `${E}: ${b.label}`; else { const d = ISLANDS.find(i => i.id && Math.hypot(dockOf(i).x - S.pos.x, dockOf(i).z - S.pos.z) < 7); if (d) txt = `${touch ? 'Open the map' : 'M'}: skyship and land map`; } }
+  $('#cross').hidden = !(touch || locked || noLockCenter()); if (PROMPT.textContent !== txt) PROMPT.textContent = txt;
+}
+const noLockCenter = () => noLock && mouse.drag;
+let lastUse = 0, lastHit = 0;
+function use() {
+  if (!started || panelOpen()) return; const n = performance.now(); if (n - lastUse < 170) return; lastUse = n; const a = aim, k = S.hot[S.slot];
+  if (a && (a.b === ID.bed || a.b === ID.pbed)) { const key = `${a.x},${a.y},${a.z}`, b = S.beds.get(key); const crop = k?.endsWith('_seed') ? k.replace('_seed', '') : undefined; if (!b?.crop && !crop && BY[k]?.place !== true) { const s = S.hot.findIndex(h => h.endsWith('_seed') && S.you.inv[h]); if (s >= 0) { S.slot = s; hud(); } return toast('Seeds selected. Press again to plant.'); }
+    if (b?.crop || crop) { me.once('Interact', .4, 2); if (b?.crop && !b.water) { sfx('water'); burst(a.x + .5, a.y + 1.5, a.z + .5, 0x5fb4ff, 12, 2); } else if (!b?.crop) sfx('place'); if (!b?.crop) { S.mark('plant'); if (a.b === ID.pbed && plotAt(a.x, a.z) !== null) S.mark('public'); } return S.send({ t: 'farm', x: a.x, y: a.y, z: a.z, crop, fert: k === 'fert' }); } }
+  if (a && a.b === ID.forge) return show('bag'); if (a && a.b === ID.stall) return show('market'); if (k === 'bread') return S.send({ t: 'eat' });
+  if (a && BY[k]?.place && plotAt(a.x + a.nx, a.z + a.nz) !== null) { const x = a.x + a.nx, y = a.y + a.ny, z = a.z + a.nz; if (!S.you.inv[k]) return toast('You are out of ' + itemName(k) + '.', true); me.once('Interact', .25, 2.4); if (allowed(x, z) && !S.world.get(x, y, z) && y < 60) { S.world.set(x, y, z, BY[k].id); blockChanged(x, z); sfx('place'); if (k === 'bed' || k === 'planks') S.mark('place'); } return S.send({ t: 'place', x, y, z, b: k }); }
+  const b = BUILDINGS.find(b => b.use && Math.hypot(b.x - S.pos.x, b.z - S.pos.z) < 8.5); if (b) return show(b.use === 'craft' ? 'bag' : b.use!); if (BY[k]?.place) toast('You can only build on your own land.', true);
+}
+const allowed = (x: number, z: number) => { const p = plotAt(x, z), l = p === null ? null : S.plots.get(p); return !!l && l.active && (l.owner === S.you.id || l.friends.includes(S.you.name.toLowerCase())); };
+function act(first = false) {
+  if (!started || panelOpen()) return; const n = performance.now();
+  if (aimMob !== null || !aim) { if (n - lastHit < 430) return; lastHit = n; me.once('1H_Melee_Attack_Chop', .36, 2.3); sfx('swing'); S.send({ t: 'swing' }); if (aimMob !== null) { const o = mobs.get(aimMob)!; S.pos.ry = Math.atan2(o.root.position.x - S.pos.x, o.root.position.z - S.pos.z); S.send({ t: 'attack', id: aimMob }); } mineAt = null; return; }
+  if (!mineAt || mineAt.x !== aim.x || mineAt.y !== aim.y || mineAt.z !== aim.z) mineAt = { ...aim, t: 0 }; if (first) lastHit = n;
+}
+function mining(dt: number) {
+  if (!acting || !mineAt || !aim || aimMob !== null) { PROG.style.opacity = '0'; if (acting) act(); else mineAt = null; return; } act(); const m = mineAt!; const def = BLOCKS[m.b]; if (def.hard >= 99) return; const need = def.hard / (S.you.dur > 0 ? TOOLS[S.you.tool].speed : .6) + .03; m.t += dt; S.pos.ry = Math.atan2(m.x + .5 - S.pos.x, m.z + .5 - S.pos.z); if (me.busy <= 0) { me.once('1H_Melee_Attack_Chop', .3, 2.6); sfx('dig'); burst(m.x + .5 + m.nx * .5, m.y + .5 + m.ny * .5, m.z + .5 + m.nz * .5, def.side, 3, 2); S.send({ t: 'swing' }); }
+  PROG.style.opacity = '1'; ($('#prog i') as HTMLElement).style.width = Math.min(100, m.t / need * 100) + '%';
+  if (m.t >= need) { const wild = islandAt(m.x, m.z)?.is.kind === 'wilds'; const ok = allowed(m.x, m.z) || (wild && m.y >= GROUND && !['grass', 'dirt', 'pbed', 'planks'].includes(def.key)); if (ok) { sfx('break'); burst(m.x + .5, m.y + .5, m.z + .5, def.top); } S.send({ t: 'break', x: m.x, y: m.y, z: m.z }); mineAt = null; }
+}
+// ---------- the selected slot shows in the character's hand
+let sentHold = '';
+function holding() { let k = S.hot[S.slot] || ''; if (k !== 'tool' && !S.you.inv[k]) k = ''; if (k === 'tool' && aimMob !== null) k = 'weapon'; me.hold(k, k === 'tool' ? S.you.tool : 0); if (k !== sentHold) { sentHold = k; S.send({ t: 'hold', k }); } }
+// ---------- movement
+const vel = new THREE.Vector3(); let grounded = false, sentAt = 0, stepT = 0, fallT = 0;
+function move(dt: number) {
+  const p = S.pos, w = S.world, c = S.cfg; let fx = stick.x, fz = stick.y; if (keys.has('KeyW') || keys.has('ArrowUp')) fz -= 1; if (keys.has('KeyS') || keys.has('ArrowDown')) fz += 1; if (keys.has('KeyA') || keys.has('ArrowLeft')) fx -= 1; if (keys.has('KeyD') || keys.has('ArrowRight')) fx += 1; const l = Math.hypot(fx, fz); if (l > 1) { fx /= l; fz /= l; }
+  const run = keys.has('ShiftLeft') || keys.has('ShiftRight') || Math.hypot(stick.x, stick.y) > .92; const sp = run ? c.run : c.walk; const wx = (fx * Math.cos(yaw) + fz * Math.sin(yaw)) * sp, wz = (-fx * Math.sin(yaw) + fz * Math.cos(yaw)) * sp; const k = 1 - Math.exp(-dt * (grounded ? 14 : 6)); vel.x += (wx - vel.x) * k; vel.z += (wz - vel.z) * k; vel.y = Math.max(-38, vel.y - c.gravity * dt); if (grounded && keys.has('Space')) { vel.y = c.jump; grounded = false; }
+  const hit = (x: number, y: number, z: number) => w.boxHits(x, y + .01, z, .28, 1.6); const try1 = (ax: 'x' | 'z', d: number) => { if (!d) return; const o = p[ax]; p[ax] += d; if (hit(p.x, p.y, p.z)) { if (grounded && !hit(p.x, Math.floor(p.y + .01) + 1.01, p.z) && !hit(ax === 'x' ? o : p.x, p.y + 1, ax === 'z' ? o : p.z)) { p.y = Math.floor(p.y + .01) + 1.01; rise = .9; return; } p[ax] = o; vel[ax] = 0; } };
+  try1('x', vel.x * dt); try1('z', vel.z * dt); const dy = vel.y * dt; p.y += dy; const was = grounded; grounded = false; if (hit(p.x, p.y, p.z)) { if (dy < 0) { p.y = Math.floor(p.y + .01) + 1; let g = 0; while (hit(p.x, p.y, p.z) && g++ < 4) p.y += 1; grounded = true; if (!was && vel.y < -7) sfx('step'); } else p.y = Math.floor(p.y + 1.61) - 1.62; vel.y = 0; }
+  const s = Math.hypot(vel.x, vel.z); if (l > .1 && !mineAt) { const want = Math.atan2(vel.x, vel.z); const d = Math.atan2(Math.sin(want - p.ry), Math.cos(want - p.ry)); p.ry += d * (1 - Math.exp(-dt * 14)); }
+  fallT = grounded ? 0 : fallT + dt; const a = fallT > .12 ? 'Jump_Idle' : s > .8 ? 'Running_A' : 'Idle'; me.play(a, a === 'Running_A' ? s / 6.2 : 1); if (grounded && s > 1 && (stepT -= dt * s) < 0) { stepT = 2.3; sfx('step'); }
+  const n = performance.now(); if (n - sentAt > 90) { sentAt = n; S.send({ t: 'move', x: p.x, y: p.y, z: p.z, ry: p.ry, a }); }
+}
+const soloT = 1200_000 * .27; let rise = 0; const camT = new THREE.Vector3(); let cd = 6.5;
+function camera(dt: number) {
+  rise *= Math.exp(-dt * 11); const p = S.pos; me.set(p.x, p.y - rise, p.z, p.ry); me.root.visible = cd > 1.3; const shoulder = touch ? .3 : .75; camT.set(p.x + Math.cos(yaw) * shoulder, p.y - rise + 1.85, p.z - Math.sin(yaw) * shoulder); const cp = Math.cos(pitch); rd.set(Math.sin(yaw) * cp, Math.sin(pitch), Math.cos(yaw) * cp); let d = dist; for (let t = .3; t <= dist; t += .15) { const x = camT.x + rd.x * t, y = camT.y + rd.y * t, z = camT.z + rd.z * t; const b = S.world.get(Math.floor(x), Math.floor(y), Math.floor(z)); if (SOLID[b] && b !== ID.fence && b !== ID.glass) { d = t - .3; break; } } cd += (d - cd) * (d < cd ? 1 : 1 - Math.exp(-dt * 6)); cam.position.copy(camT).addScaledVector(rd, Math.max(.2, cd)); cam.lookAt(camT); cam.updateMatrixWorld();
+}
+// ---------- main loop
+let last = performance.now(), started = false, ft = 16, slow = 0, tick = 0; const arrow = new THREE.Mesh(new THREE.ConeGeometry(.28, .8, 4), new THREE.MeshLambertMaterial({ color: 0xff7a2f, emissive: 0x7a2f10 })); arrow.visible = false; scene.add(arrow);
+function frame(t: number) {
+  requestAnimationFrame(frame); const raw = (t - last) / 1000; const dt = Math.min(.05, Math.max(.001, raw)); last = t; if (!sky) return; step(dt, t); R3.render(scene, cam);
+  ft += (raw * 1000 - ft) * .05; if (started && ft > 30 && document.visibilityState === 'visible') { if ((slow += dt) > 3) { slow = 0; if (dpr > 1) { dpr = Math.max(1, dpr - .35); size(); } else if (VIEW > 3) VIEW--; } } else slow = 0; // eases off on slower devices
+}
+function step(dt: number, t: number) {
+  if (!started) { const a = t / 26000; cam.position.set(Math.sin(a) * 52, 50 + Math.sin(a * 2) * 4, Math.cos(a) * 52); cam.lookAt(0, 33, 0); if (innerWidth > 760) cam.setViewOffset(innerWidth, innerHeight, -innerWidth * .15, 0, innerWidth, innerHeight); sky.update(1200_000 * .3, dt, cam.position); drawPuffs(dt); drawLabels(); stream(6); return; }
+  if (!panelOpen()) { move(dt); } else { const kx = vel.x, kz = vel.z; vel.x = vel.z = 0; keys.clear(); move(dt); void kx; void kz; } camera(dt); if (!panelOpen()) { pick(); mining(dt); if (useHeld) use(); } else box.visible = false; stream(5); borders(); holding(); me.update(dt, false); for (const o of others.values()) o.update(dt); for (const o of mobs.values()) o.update(dt); drawCrops(t / 1000); drawPuffs(dt); v3.set(S.pos.x, S.pos.y, S.pos.z); sky.update(S.solo ? soloT + performance.now() : S.now(), dt, v3); setNight(sky.night); drawLabels();
+  arrow.visible = goal !== null; if (goal !== null) { const r = plotRect(goal); const isl = ISLANDS[plotIsland(goal)], cur = islandAt(Math.floor(S.pos.x), Math.floor(S.pos.z))?.is; let gx = r.x + 8, gz = r.z + 8; if (cur?.id !== isl.id) { const d = dockOf(isl); gx = d.x; gz = d.z; } const dx = gx - S.pos.x, dz = gz - S.pos.z; if (cur?.id === isl.id && Math.hypot(dx, dz) < 6) { goal = null; borders(true); toast('You are here.'); } arrow.position.set(S.pos.x, S.pos.y + 2.9, S.pos.z); arrow.rotation.set(Math.PI / 2, 0, 0); arrow.quaternion.setFromUnitVectors(v3.set(0, 1, 0), s3.set(dx, 0, dz).normalize()); }
+  if (++tick % 15 === 0) { const h = Math.floor(sky.t * 24), m = Math.floor(sky.t * 24 * 60) % 60; $('#clock').textContent = `${h}:${String(m).padStart(2, '0')}`; const pl = plotAt(S.pos.x, S.pos.z), l = pl === null ? null : S.plots.get(pl), is = islandAt(Math.floor(S.pos.x), Math.floor(S.pos.z))?.is; $('#place').textContent = pl !== null ? (l ? (l.owner === S.you.id ? 'Your land' : l.name + '’s land') : `Open ${S.cfg.tiers[tierOf(pl)].name} plot`) : is ? (is.kind === 'wilds' && isDeep(S.pos.x, S.pos.z) ? 'Deep Wilds' : is.name) : 'Skybridge'; if (panelOpen() === 'orders' && tick % 60 === 0) refresh(); }
+}
+// ---------- boot
+initUI(S);
+const nameI = $('#name') as HTMLInputElement, play = $('#play') as HTMLButtonElement; nameI.value = store.get('skyclaim.name') || ''; skin = +(store.get('skyclaim.skin') || 0) || 0;
+$('#skins').replaceChildren(...SKINS.map((n, i) => el('button', { type: 'button', role: 'radio', 'aria-checked': String(i === skin), onclick: (e: Event) => { skin = i; store.set('skyclaim.skin', String(i)); document.querySelectorAll('#skins button').forEach((b, j) => b.setAttribute('aria-checked', String(j === i))); } }, n)));
+const SERVER: string = __SINGLE__ ? '' : new URLSearchParams(location.search).get('server') && location.hostname === 'localhost' ? new URLSearchParams(location.search).get('server')! : import.meta.env.VITE_SERVER_URL === 'same' ? `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}` : import.meta.env.VITE_SERVER_URL || '';
+$('#onl').hidden = !SERVER; $('#mode').textContent = SERVER ? 'Solo play is saved in this browser. Online play is shared with everyone.' : 'Solo play, saved in this browser.';
+function enter(isSolo: boolean, extra: any = {}) {
+  const name = nameI.value.trim().slice(0, 16) || 'Player' + Math.floor(Math.random() * 900 + 100); store.set('skyclaim.name', name); startAudio(); S.solo = isSolo; play.disabled = true;
+  const first = (m: any) => { on(m); if (m.t === 'init' && !started) begin(); };
+  net = isSolo ? solo(name, skin, first) : online(SERVER, { name, skin, ...extra }, first, why => { document.exitPointerLock?.(); started = false; $('#hud').hidden = true; $('#title').hidden = false; play.disabled = false; $('#mode').textContent = why; });
+}
+function begin() {
+  try { S.did = JSON.parse(store.get('skyclaim.did') || '{}'); const h = JSON.parse(store.get('skyclaim.hot') || 'null'); if (h?.length === 9) S.hot = h; } catch { /* defaults */ }
+  sentHold = '?'; me?.dispose(); me = new Actor(skin); scene.add(me.root); cam.clearViewOffset(); buildFar(); S.plots.forEach((_, k) => flag(k)); for (const k of near.keys()) dirty.add(k); stream(400); started = true; borders(true); $('#title').hidden = true; $('#hud').hidden = false; hud(); canvas.focus(); yaw = 0; pitch = .32;
+}
+$('#seemap').onclick = async () => { const d = SERVER ? await peekOnline(SERVER).catch(() => null) : peekSolo(); if (SERVER && !d) toast('Could not load the live map.', true); if (d) { S.world = new World(d.open); S.plots = new Map(d.plots.map((l: any) => [l.id, l])); } openLand(); };
+$('#start').onsubmit = e => { e.preventDefault(); enter(true); }; $('#playonline').onclick = () => enter(false);
+$('#wallet').onclick = async () => { try { const w = await wallet(); const proof = await w!.login(SERVER); enter(false, { proof }); } catch (e: any) { $('#mode').textContent = e?.message || 'Wallet sign-in was cancelled.'; } };
+(async () => {
+  let n = 0; await loadModels(() => { play.textContent = `Loading the world… ${Math.round(++n / 7 * 90)}%`; }); sky = new Sky(scene, touch ? 1024 : 2048); buildFar();
+  for (const b of BUILDINGS) { const o = prop(b.m, b.s); o.position.set(b.x, GROUND, b.z); o.rotation.y = b.r; scene.add(o); if (b.label) { const v = new THREE.Vector3(b.x, GROUND + b.h + 3.2, b.z); label(b.label, 't', () => v, 70); } }
+  for (const [m, x, z, s, r] of [['barrel', 5.5, -15.5, 6, 0], ['barrel', 4.4, -16.2, 6, 1], ['crate_A_big', -4.5, -15.5, 6, .4], ['sack', -4, -14, 7, 0], ['wheelbarrow', 19.5, 24, 5, .7], ['weaponrack', 15.8, -15.4, 6, -.5], ['resource_lumber', -31, 3, 6, .3], ['tent', -27, -22, 9, .9], ['flag_red', 2.6, -13.2, 12, 0], ['flag_red', -2.6, -13.2, 12, 0]] as const) { const o = prop(m, s); o.position.set(x, GROUND, z); o.rotation.y = r; scene.add(o); }
+  for (const i of ISLANDS) if (i.id) { const d = dockOf(i); const v = new THREE.Vector3(i.x, 58, i.z); label(i.name, 't', () => { if (!started || Math.hypot(S.pos.x - i.x, S.pos.z - i.z) < 125) return v.setY(-500); const t = i.name + (S.world.open.has(i.id) ? '' : ' (locked)'); return v.setY(58); void t; }, 420); for (const s of [-1, 1]) { const f = prop('flag_blue', 14); const h = i.side[0] === 'x'; f.position.set(d.x + (h ? 0 : s * 4), GROUND, d.z + (h ? s * 4 : 0)); scene.add(f); } }
+  stream(300); play.disabled = false; play.textContent = 'Play solo'; requestAnimationFrame(frame);
+})().catch(e => { play.textContent = 'Could not load'; $('#mode').textContent = 'This browser could not start the game: ' + (e?.message || e); });
+if (import.meta.env.DEV || __SINGLE__ || location.hostname === 'localhost') (window as any).__S = { S, step: (n: number, dt = 1 / 30) => { for (let i = 0; i < n; i++) step(dt, last += dt * 1000); R3.render(scene, cam); }, look: (y: number, p: number) => { yaw = y; pitch = p; }, keys, aim: () => aim, mobs, info: R3.info, on };

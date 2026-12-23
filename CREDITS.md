@@ -1,0 +1,10 @@
+# Credits
+| Used for | Source | License |
+|---|---|---|
+| Player characters and animations | KayKit Adventurers 1.0, Kay Lousberg | CC0 |
+| Skeletons | KayKit Skeletons 1.0, Kay Lousberg | CC0 |
+| Buildings, props, clouds | KayKit Medieval Hexagon Pack 1.0, Kay Lousberg | CC0 |
+| Interface font | Fredoka, via Fontsource | SIL Open Font License 1.1 |
+| 3D engine | three.js | MIT |
+
+Block textures, item icons and all sounds are original and made in code. The KayKit models were trimmed with `tools/pack-models.mjs`. Site: https://kaylousberg.com
