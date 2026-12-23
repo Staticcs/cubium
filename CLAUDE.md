@@ -20,3 +20,4 @@
 - The live site needs a wallet to play (`needWallet` on the server, `client/src/connect.ts` in the browser). It only ever asks for a signed text message.
 - `TOKEN` in `shared/config.ts` is the mainnet $CUBS address, for display only.
 - An `Actor`'s head turn is added on top of the animation. Undo it before `mix.update`, because the mixer skips writes when nothing changed.
+- Vercel can split players across several copies of the server and we cannot choose which. Browsers retry with `?try=n`; after 6 misses the copy they reach asks for the world and the old one hands it over (`server/home.ts`). An always-on host with one instance avoids all of this.

@@ -19,11 +19,11 @@ export function online(url: string, hello: any, on: (m: any) => void, onClose: (
   const end = (why: string) => { if (dead) return; dead = true; clearTimeout(timer); cur?.close(); onClose(why); };
   const again = (ms: number) => { clearTimeout(timer); timer = setTimeout(() => open(false), ms); };
   const open = (hop: boolean) => {
-    if (dead) return; const ws = new WebSocket(url); let live = false, told = false; if (hop) hopper = ws; else cur = ws; const late = setTimeout(() => { if (!live) ws.close(); }, 20_000);
+    if (dead) return; const ws = new WebSocket(url + '?try=' + busy); let live = false, told = false; if (hop) hopper = ws; else cur = ws; const late = setTimeout(() => { if (!live) ws.close(); }, 20_000);
     ws.onopen = () => ws.send(JSON.stringify({ ...hello, proof: joined ? undefined : hello.proof, t: 'hello', token: token(), resume: hop || undefined }));
     ws.onmessage = e => { const m = JSON.parse(e.data); if (dead) return; switch (m.t) {
       case 'token': store.set('skyclaim.token', m.token); break; case 'at': break;
-      case 'busy': told = true; if (hopper === ws) { hopper = null; if (cur) { setTimeout(() => cur && open(true), 4000); ws.close(); break; } } busy++; if (cur === ws || !cur) { if (busy > 25) end('The online world is busy right now. Try again in a minute.'); else again(250 + Math.random() * 500 + busy * 60); } ws.close(); break;
+      case 'busy': told = true; if (hopper === ws) { hopper = null; if (cur) { setTimeout(() => cur && open(true), 4000); ws.close(); break; } } busy++; if (cur === ws || !cur) { if (busy > 45) end('The online world is busy right now. Try again in a minute.'); else again(120 + Math.random() * 250 + busy * 45); } ws.close(); break;
       case 'moved': told = true; if (cur === ws) { cur = null; again(400 + Math.random() * 600); } ws.close(); break;
       case 'renew': if (cur === ws) open(true); break;
       case 'refused': if (cur === ws) { if (m.need === 'wallet') { store.del('skyclaim.wallet'); store.del('skyclaim.token'); } end(m.m); } break;
@@ -35,4 +35,4 @@ export function online(url: string, hello: any, on: (m: any) => void, onClose: (
 }
 // Land data for the map before joining
 export function peekSolo() { try { const o = JSON.parse(store.get(KEY) || 'null'); if (!o) return null; return { open: o.open, plots: Object.keys(o).filter(k => k.startsWith('l:')).map(k => ({ ...o[k], active: o[k].paid > Date.now() })) }; } catch { return null; } }
-export async function peekOnline(url: string): Promise<any> { for (let i = 0; i < 12; i++) { const m = await new Promise<any>((ok, no) => { const ws = new WebSocket(url), t = setTimeout(() => { ws.close(); no(new Error('timeout')); }, 15_000); ws.onopen = () => ws.send('{"t":"land"}'); ws.onerror = () => { clearTimeout(t); no(new Error('offline')); }; ws.onmessage = e => { const m = JSON.parse(e.data); if (m.t === 'land' || m.t === 'busy' || m.t === 'moved') { clearTimeout(t); ws.close(); ok(m); } }; }); if (m.t === 'land') return m; await new Promise(f => setTimeout(f, 400)); } throw new Error('busy'); }
+export async function peekOnline(url: string): Promise<any> { for (let i = 0; i < 20; i++) { const m = await new Promise<any>((ok, no) => { const ws = new WebSocket(url + '?try=' + i), t = setTimeout(() => { ws.close(); no(new Error('timeout')); }, 15_000); ws.onopen = () => ws.send('{"t":"land"}'); ws.onerror = () => { clearTimeout(t); no(new Error('offline')); }; ws.onmessage = e => { const m = JSON.parse(e.data); if (m.t === 'land' || m.t === 'busy' || m.t === 'moved') { clearTimeout(t); ws.close(); ok(m); } }; }); if (m.t === 'land') return m; await new Promise(f => setTimeout(f, 400)); } throw new Error('busy'); }

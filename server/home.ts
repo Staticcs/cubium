@@ -19,16 +19,16 @@ export class WorldHome {
   key(n: string) { return this.o.prefix + n; }
   put(l: Lease, tag: string | null) { return this.o.files.write(this.key('lease.json'), Buffer.from(JSON.stringify(l)), tag); }
   mine(): Lease { return { id: this.id, build: this.o.build, until: Date.now() + this.LEASE }; }
-  // true = this server owns the world and it is running
-  async open(): Promise<boolean> { if (this.closing) await this.closing; if (this.srv && Date.now() < this.until) return true; return this.opening ??= this.claim().finally(() => { this.opening = null; }); }
-  async claim(): Promise<boolean> {
+  // true = this server owns the world and it is running. pull: bring the world here if another copy of this version has it
+  async open(pull = true): Promise<boolean> { if (this.closing) await this.closing; if (this.srv && Date.now() < this.until) return true; if (this.opening) { const ok = await this.opening; if (ok || !pull) return ok; } return this.opening ??= this.claim(pull).finally(() => { this.opening = null; }); }
+  async claim(pull: boolean): Promise<boolean> {
     if (this.srv) this.drop('the lease ran out while asleep'); // someone else may have changed the world meanwhile, so read it again
     const end = Date.now() + 12_000; for (;;) {
       const r = await this.o.files.read(this.key('lease.json')), l: Lease | null = r ? JSON.parse(r.data.toString()) : null;
       try {
         if (!l || l.id === this.id || l.until < Date.now()) { const m = this.mine(); this.tag = await this.put(m, r?.tag ?? null); this.until = m.until; break; }
         // The host sends new players here, so the world has to come here too. A copy that just gave the world away does not ask for it back
-        if (l.build === this.o.build && Date.now() - this.gave < 60_000) return false;
+        if (l.build === this.o.build && (!pull || Date.now() - this.gave < 60_000)) return false;
         const me = l.build === this.o.build ? this.id : this.o.build; if (l.want !== me) await this.put({ ...l, want: me }, r!.tag);
       } catch (e) { if (!(e instanceof Conflict)) throw e; }
       if (Date.now() > end) return false; await new Promise(f => setTimeout(f, 400 + Math.random() * 300));
@@ -51,7 +51,8 @@ export class WorldHome {
   // A new player connection. Their first messages wait until the world is ready.
   async accept(ws: WebSocket, req: http.IncomingMessage) {
     const early: [any, boolean][] = [], hold = (d: any, b: boolean) => { if (early.length < 20) early.push([d, b]); }; ws.on('message', hold); ws.on('error', () => {}); let ok = false;
-    try { ok = await this.open(); } catch (e) { this.o.log?.('could not open the world', (e as Error).message); }
+    // A browser that was turned away tries again, usually reaching the right server. Only after several misses does the world move
+    const n = new URL(req.url || '/', 'http://x').searchParams.get('try'); try { ok = await this.open(n === null || +n >= 6); } catch (e) { this.o.log?.('could not open the world', (e as Error).message); }
     ws.off('message', hold); if (ws.readyState !== 1) return; if (!ok || !this.srv) { ws.send('{"t":"busy"}'); return ws.close(); }
     const s = this.srv; s.accept(ws, req); ws.send(JSON.stringify({ t: 'at', id: this.id })); for (const [d, b] of early) ws.emit('message', d, b);
     ws.on('close', () => { if (this.srv === s && !s.conns.size) this.later(this.rest(s)); });
