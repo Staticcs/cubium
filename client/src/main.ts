@@ -196,7 +196,7 @@ function camera(dt: number) {
 let last = performance.now(), started = false, ft = 16, slow = 0, tick = 0; const arrow = new THREE.Mesh(new THREE.ConeGeometry(.28, .8, 4), new THREE.MeshLambertMaterial({ color: 0xff7a2f, emissive: 0x7a2f10 })); arrow.visible = false; scene.add(arrow);
 function frame(t: number) {
   requestAnimationFrame(frame); const raw = (t - last) / 1000; const dt = Math.min(.05, Math.max(.001, raw)); last = t; if (!sky) return; step(dt, t); R3.render(scene, cam);
-  ft += (raw * 1000 - ft) * .05; if (started && ft > 30 && document.visibilityState === 'visible') { if ((slow += dt) > 3) { slow = 0; if (dpr > 1) { dpr = Math.max(1, dpr - .35); size(); } else if (VIEW > 3) VIEW--; } } else slow = 0; // eases off on slower devices
+  if (raw > .2) return; /* a paused or hidden window says nothing about speed */ ft += (raw * 1000 - ft) * .05; if (started && ft > 30 && document.visibilityState === 'visible') { if ((slow += dt) > 3) { slow = 0; if (dpr > 1) { dpr = Math.max(1, dpr - .35); size(); } else if (VIEW > 3) VIEW--; } } else slow = 0; // eases off on slower devices
 }
 function step(dt: number, t: number) {
   wind.value = t / 1000; marks.update(t / 1000, sky.night);
